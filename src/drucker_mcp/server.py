@@ -142,9 +142,12 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
     medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer)
-    opt = logik.cups_optionen_etikett(medium, lay) + ["-n", str(kopien)]
-    auftrag = cups.drucken(_etikett_queue(), str(logik.druckdatei(ziel)), opt, titel="Etikett: " + zeilen[0][:40])
-    return f"Gedruckt: Auftrag {auftrag}, {kopien}×\n" + _beschreibung(medium, lay, ziel)
+    # Je Kopie ein eigener Auftrag: "-n N" mit CutMedia=EndOfJob schneidet nur einmal am Ende,
+    # dann kommen N Etiketten am Stueck (18.11.2026, 3 x Aquasure-Etikett).
+    opt = logik.cups_optionen_etikett(medium, lay)
+    queue, datei = _etikett_queue(), str(logik.druckdatei(ziel))
+    auftraege = [cups.drucken(queue, datei, opt, titel="Etikett: " + zeilen[0][:40]) for _ in range(kopien)]
+    return f"Gedruckt: {kopien}× einzeln geschnitten, Aufträge {', '.join(auftraege)}\n" + _beschreibung(medium, lay, ziel)
 
 
 def _chrome() -> str:

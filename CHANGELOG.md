@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-11-18)
+
+- `etikett_drucken` mit `kopien > 1` schickt jetzt je Kopie einen eigenen Auftrag. Vorher ging ein Auftrag mit `-n N` und `CutMedia=EndOfJob` raus, der Brother schnitt nur am Ende: N Etiketten am Stück. Test `test_kopien.py` (rot gegen 0.1.4).
+
 ## 0.1.4 (2026-11-05)
 
 - Umfangsgrenze für `datei_drucken`: Mehr als 20 Druckseiten (Seiten im Bereich × Kopien) nur mit `bestaetigt=True`. Vorher konnte ein einzelner Aufruf ein beliebig langes PDF bis zu 50-mal drucken. Seitenzahl per `pypdf`, Prüfung vor der Übergabe an CUPS; die Antwort nennt den Umfang.
