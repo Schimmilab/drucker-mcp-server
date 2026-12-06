@@ -25,6 +25,8 @@ Die Schriftgröße wählt man über `groesse`: `klein` (~4 mm), `mittel` (~7 mm,
 
 Die Server-Anweisung verlangt: Drucken nur auf ausdrücklichen Auftrag, bei Etiketten zuerst die Vorschau.
 
+Die drei Etiketten-Werkzeuge haben den Parameter `drucker`: `haupt` (Standard, CUPS-Queue) oder `zweit` (zweiter Etikettendrucker über HTTP, siehe unten).
+
 ## Voraussetzungen
 
 - CUPS mit eingerichteten Druckern (`lp`, `lpstat`, `cancel`). Unter macOS ist das eingebaut.
@@ -52,6 +54,19 @@ Die Queue-Namen zeigt `lpstat -p`.
 | `DRUCKER_AUSGABE` | Ordner für Vorschauen und PDFs (Standard `~/.cache/drucker-mcp`) |
 | `DRUCKER_SCHRIFT` | TTF für Etiketten (Standard: Arial Bold bzw. DejaVu Sans Bold) |
 | `DRUCKER_CHROME` | Pfad zu Chrome/Chromium |
+| `DRUCKER_ETIKETT2_URL` | Basis-URL eines zweiten Etikettendruckers als HTTP-Dienst (optional) |
+| `DRUCKER_ETIKETT2_TOKEN` | Token für dessen `POST /print` — oder `DRUCKER_ETIKETT2_KEYCHAIN` = Name des macOS-Keychain-Eintrags |
+
+## Zweiter Etikettendrucker über HTTP (ab 0.2.0)
+
+Für einen Brother QL, der per USB an einem anderen Rechner hängt (z. B. ein QL-570 an einem Linux-Server). Dort läuft ein kleiner Dienst mit [brother_ql_next](https://pypi.org/project/brother_ql_next/), der zwei Aufrufe anbietet:
+
+| Aufruf | Antwort |
+|---|---|
+| `GET /status` | `{"modell": "QL-570", "medium": "62x29"}` — `medium` ist die brother_ql-Label-ID der eingelegten Rolle, vom Gerät gelesen |
+| `POST /print?label=<id>&kopien=<n>` mit PNG im Body, Header `X-Token` | `{"gedruckt": n, "medium": "<id>"}`; passt `label` nicht zur eingelegten Rolle: **409, nichts gedruckt** |
+
+Der MCP-Server rendert das Etikett genau in der Punktzahl, die brother_ql für das Label erwartet (z. B. 62 × 29 → 696 × 271). Unterstützt sind alle 28 brother_ql-Formate: endlos 12–103 mm, vorgestanzt 17 × 54 bis 104 × 164, rund Ø 12/24/58. Querformat-Etiketten werden quer beschriftet, Hochformat längs. Die Rolle wird vor jedem Druck gelesen, vom MCP-Server und noch einmal vom Dienst.
 
 ## Warum IPP und nicht der Brother-Rasterstatus
 
