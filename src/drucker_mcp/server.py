@@ -12,6 +12,8 @@ Konfiguration ueber Umgebungsvariablen, nichts ist fest verdrahtet:
   DRUCKER_AUSGABE       Ordner fuer Vorschauen/PDFs (Standard: ~/.cache/drucker-mcp)
   DRUCKER_SCHRIFT       TTF-Datei fuer Etiketten
   DRUCKER_CHROME        Pfad zu Chrome/Chromium fuer Markdown -> PDF
+  DRUCKER_ETIKETT2_URL  zweiter Etikettendrucker als HTTP-Dienst (brother_ql), z. B. https://ql570.leitstand…
+  DRUCKER_ETIKETT2_TOKEN  Token fuer dessen POST /print (alternativ DRUCKER_ETIKETT2_KEYCHAIN = Keychain-Dienst)
 """
 from __future__ import annotations
 
@@ -19,7 +21,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import json
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from fastmcp import FastMCP
@@ -37,7 +43,9 @@ mcp = FastMCP(
         "Auftrag. Bei Etiketten zuerst etikett_vorschau aufrufen, die PNG-Datei zeigen bzw. beschreiben, "
         "und erst nach Bestätigung etikett_drucken. "
         "Die eingelegte Etikettenrolle wird vor jedem Druck vom Drucker gelesen; passt der Auftrag nicht "
-        "zur Rolle, bricht der Server ab. In Zeilen wird {datum} durch das heutige Datum ersetzt."
+        "zur Rolle, bricht der Server ab. In Zeilen wird {datum} durch das heutige Datum ersetzt. "
+        "drucker='haupt' (Standard, CUPS) oder 'zweit' (zweiter Etikettendrucker über HTTP, z. B. QL-570 "
+        "mit 62 × 29 mm vorgestanzt; dort wird der Text immer quer über die 62 mm gesetzt)."
     ),
 )
 
@@ -71,11 +79,70 @@ def _medium() -> logik.Medium:
     return logik.medium_aus_ipp(str(bereit[0]))
 
 
+DRUCKER = ("haupt", "zweit")
+
+
+def _pruefe_drucker(drucker: str) -> str:
+    if drucker not in DRUCKER:
+        raise ValueError(f"drucker muss 'haupt' oder 'zweit' sein, nicht {drucker!r}.")
+    return drucker
+
+
+def _zweit_url() -> str:
+    u = os.environ.get("DRUCKER_ETIKETT2_URL", "").rstrip("/")
+    if not u:
+        raise RuntimeError("DRUCKER_ETIKETT2_URL ist nicht gesetzt (HTTP-Dienst des zweiten Etikettendruckers).")
+    return u
+
+
+def _zweit_token() -> str:
+    if os.environ.get("DRUCKER_ETIKETT2_TOKEN"):
+        return os.environ["DRUCKER_ETIKETT2_TOKEN"]
+    dienst = os.environ.get("DRUCKER_ETIKETT2_KEYCHAIN")
+    if dienst:
+        r = subprocess.run(["security", "find-generic-password", "-s", dienst, "-w"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    raise RuntimeError("Kein Token für den zweiten Etikettendrucker (DRUCKER_ETIKETT2_TOKEN oder _KEYCHAIN).")
+
+
+def _http_json(req: urllib.request.Request) -> dict:
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            fehler = json.loads(e.read().decode()).get("fehler", "")
+        except Exception:
+            fehler = ""
+        raise RuntimeError(f"Zweiter Etikettendrucker: HTTP {e.code} {fehler}".strip()) from None
+
+
+def _zweit_status() -> dict:
+    return _http_json(urllib.request.Request(_zweit_url() + "/status"))
+
+
+def _http_post(url: str, daten: bytes, token: str) -> dict:
+    return _http_json(urllib.request.Request(url, data=daten, method="POST",
+                                             headers={"X-Token": token, "Content-Type": "image/png"}))
+
+
+def _medium_fuer(drucker: str) -> logik.Medium:
+    if _pruefe_drucker(drucker) == "zweit":
+        return logik.medium_aus_brother_ql(str(_zweit_status().get("medium", "")))
+    return _medium()
+
+
 _zaehler = 0
 
 
-def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False) -> tuple[logik.Medium, logik.Layout, Path]:
-    medium = _medium()
+def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
+              drucker: str = "haupt") -> tuple[logik.Medium, logik.Layout, Path]:
+    medium = _medium_fuer(drucker)
+    if drucker == "zweit" and not medium.endlos:
+        # 62 x 29 vorgestanzt: Text laeuft ueber die 62 mm, Bild exakt im druckbaren Bereich (696 x 271)
+        quer, laenge_mm = True, medium.laenge_mm
     # Millisekunden + Prozess-Zaehler: mehrere Vorschauen in derselben Sekunde ueberschrieben sich (29.10.)
     global _zaehler
     _zaehler += 1
@@ -104,20 +171,30 @@ def drucker_liste() -> str:
                 rolle = f"nicht lesbar: {e}"
         name = d["name"] + (" (Standard)" if d["standard"] else "")
         zeilen.append(f"| {name} | {d['status']} | {rolle} |")
+    if os.environ.get("DRUCKER_ETIKETT2_URL"):
+        try:
+            st = _zweit_status()
+            zeilen.append(f"| {st.get('modell', 'zweit')} (drucker='zweit', HTTP) | bereit | "
+                          f"{logik.medium_aus_brother_ql(str(st.get('medium'))).text()} |")
+        except Exception as e:
+            zeilen.append(f"| zweiter Etikettendrucker (HTTP) | nicht erreichbar | {e} |")
     return "\n".join(zeilen)
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
-def etikett_rolle() -> str:
-    """Liest vom Etikettendrucker, welche Rolle gerade eingelegt ist (Breite, endlos oder vorgestanzt)."""
-    m = _medium()
+def etikett_rolle(drucker: str = "haupt") -> str:
+    """Liest vom Etikettendrucker, welche Rolle gerade eingelegt ist (Breite, endlos oder vorgestanzt).
+
+    drucker: 'haupt' (CUPS) oder 'zweit' (HTTP-Dienst, z. B. QL-570). Beim zweiten sind die Maße der
+    druckbare Bereich (62 × 29 mm Etikett → 58,9 × 22,9 mm bedruckbar)."""
+    m = _medium_fuer(drucker)
     return f"{m.text()} (Drucker meldet: {m.roh})"
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: float | None = None,
                      quer: bool = False, qr: str = "",
-                     rahmen: bool = False) -> str:
+                     rahmen: bool = False, drucker: str = "haupt") -> str:
     """Rendert ein Etikett passend zur eingelegten Rolle als PNG, OHNE zu drucken.
 
     zeilen: 1–6 Textzeilen. {datum} = heute.
@@ -127,21 +204,28 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
     quer: Text quer zur Rolle, für kurze Etiketten, die quer aufgeklebt werden. laenge_mm ist dann
       die Etikett-Höhe (z. B. 25 → 25 × 38 mm auf der 38-mm-Rolle), kein Abschneiden nötig.
     qr: optionaler Inhalt für einen QR-Code links (z. B. eine URL).
+    drucker: 'haupt' (Standard) oder 'zweit' (QL-570, 62 × 29 vorgestanzt, Text immer quer).
     """
-    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer))
+    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker))
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
                     laenge_mm: float | None = None, quer: bool = False, qr: str = "",
-                    rahmen: bool = False) -> str:
+                    rahmen: bool = False, drucker: str = "haupt") -> str:
     """Druckt ein Etikett auf dem Etikettendrucker – nur auf ausdrücklichen Auftrag, vorher etikett_vorschau.
 
     Gleiche Parameter wie etikett_vorschau, dazu kopien (1–20). Die Rolle wird vor dem Druck gelesen.
     """
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
-    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer)
+    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker)
+    if drucker == "zweit":
+        # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei Abweichung ab (409).
+        url = f"{_zweit_url()}/print?{urllib.parse.urlencode({'label': medium.roh, 'kopien': kopien})}"
+        antwort = _http_post(url, logik.druckdatei(ziel).read_bytes(), _zweit_token())
+        return (f"Gedruckt auf dem zweiten Etikettendrucker: {antwort.get('gedruckt', '?')}× "
+                f"(Rolle {antwort.get('medium', '?')})\n" + _beschreibung(medium, lay, ziel))
     # Je Kopie ein eigener Auftrag: "-n N" mit CutMedia=EndOfJob schneidet nur einmal am Ende,
     # dann kommen N Etiketten am Stueck (18.11.2026, 3 x Aquasure-Etikett).
     opt = logik.cups_optionen_etikett(medium, lay)

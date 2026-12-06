@@ -41,6 +41,10 @@ class Medium:
         return self.laenge_mm is None
 
     def text(self) -> str:
+        if self.roh in BROTHER_QL_LABELS:  # brother_ql: Nennmass zeigen, gerechnet wird mit dem druckbaren Bereich
+            b, _, l = self.roh.partition("x")
+            nenn = f"{b} mm endlos" if not l else f"{b} × {l} mm vorgestanzt"
+            return f"{nenn} (bedruckbar {self.breite_mm:.1f}" + (f" × {self.laenge_mm:.1f} mm)" if l else " mm breit)")
         if self.endlos:
             return f"{self.breite_mm:g} mm endlos (Länge frei)"
         return f"{self.breite_mm:g} × {self.laenge_mm:g} mm vorgestanzt"
@@ -63,6 +67,30 @@ def medium_aus_ipp(media_ready: str) -> Medium:
     if breite <= 0:
         raise ValueError(f"Medium ohne Breite: {media_ready!r}")
     return Medium(breite, None if laenge == 0 else laenge, media_ready)
+
+
+# brother_ql-Label-IDs -> druckbarer Bereich in Punkten bei 300 dpi (Breite quer zur Rolle, Laenge oder None).
+# Quelle: brother_ql labels.py; 62x29 am 06.12.2026 am QL-570 geprueft (Testdruck 696 x 271 passte exakt).
+BROTHER_QL_LABELS = {
+    "62x29": (696, 271), "29x90": (306, 991), "38x90": (413, 991), "62x100": (696, 1109),
+    "62": (696, None), "38": (413, None), "29": (306, None), "50": (554, None), "12": (106, None),
+}
+
+
+def _px_zu_mm(px: int) -> float:
+    return round(px * 25.4 / DPI, 3)
+
+
+def medium_aus_brother_ql(label_id: str) -> Medium:
+    """brother_ql-Label-ID (z. B. '62x29' oder '62') -> Medium in der Groesse des DRUCKBAREN Bereichs.
+
+    So rendert die Logik genau die Punktzahl, die brother_ql fuer das Label erwartet (62x29 -> 696 x 271).
+    """
+    roh = (label_id or "").strip()
+    if roh not in BROTHER_QL_LABELS:
+        raise ValueError(f"Unbekanntes brother_ql-Label: {label_id!r} (bekannt: {', '.join(BROTHER_QL_LABELS)})")
+    breite, laenge = BROTHER_QL_LABELS[roh]
+    return Medium(_px_zu_mm(breite), None if laenge is None else _px_zu_mm(laenge), roh)
 
 
 def mm_zu_px(mm: float) -> int:
@@ -151,8 +179,11 @@ def layout_quer(zeilen: list[str], medium: Medium, laenge_mm: float, qr: bool = 
         raise ValueError("Kein Text: mindestens eine nicht-leere Zeile angeben.")
     if groesse not in GROESSEN:
         raise ValueError(f"groesse muss eines von {', '.join(GROESSEN)} sein, nicht {groesse!r}.")
+    if not medium.endlos and abs(laenge_mm - medium.laenge_mm) > 0.5:
+        raise ValueError(f"quer geht frei nur auf Endlosrollen; eingelegt sind {medium.text()}, "
+                         f"dort nur mit laenge_mm = {medium.laenge_mm:g}.")
     if not medium.endlos:
-        raise ValueError(f"quer geht nur auf Endlosrollen; eingelegt sind {medium.text()}.")
+        laenge_mm = medium.laenge_mm
     if not 10 <= laenge_mm <= 100:
         raise ValueError("Bei quer muss laenge_mm zwischen 10 und 100 mm liegen (das ist die Etikett-Höhe).")
     breite = mm_zu_px(medium.breite_mm)

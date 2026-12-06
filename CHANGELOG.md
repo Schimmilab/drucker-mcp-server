@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-06)
+
+- **Zweiter Etikettendrucker über HTTP** (`drucker='zweit'` in `etikett_rolle`, `etikett_vorschau`, `etikett_drucken`; `drucker_liste` zeigt ihn mit Rolle). Gedacht für einen USB-Brother an einem anderen Rechner, der einen kleinen brother_ql-Dienst anbietet (`GET /status`, `POST /print?label=…&kopien=…` mit `X-Token`). Konfiguration: `DRUCKER_ETIKETT2_URL` und `DRUCKER_ETIKETT2_TOKEN` oder `DRUCKER_ETIKETT2_KEYCHAIN`.
+- brother_ql-Label-IDs (`62x29`, `62`, `38` …) werden auf den **druckbaren Bereich** abgebildet, damit das Bild exakt die erwartete Punktzahl hat (62 × 29 → 696 × 271, am QL-570 geprüft).
+- Vorgestanzte Etiketten mit Text quer (Text läuft über die 62 mm) sind jetzt erlaubt, wenn die Länge der Etikettlänge entspricht. Auf dem zweiten Drucker wird bei vorgestanzten Etiketten immer quer gesetzt.
+- Tests `test_zweit.py` (8).
+
 ## 0.1.5 (2026-11-18)
 
 - `etikett_drucken` mit `kopien > 1` schickt jetzt je Kopie einen eigenen Auftrag. Vorher ging ein Auftrag mit `-n N` und `CutMedia=EndOfJob` raus, der Brother schnitt nur am Ende: N Etiketten am Stück. Test `test_kopien.py` (rot gegen 0.1.4).
