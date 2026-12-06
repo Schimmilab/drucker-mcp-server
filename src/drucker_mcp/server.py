@@ -45,7 +45,7 @@ mcp = FastMCP(
         "Die eingelegte Etikettenrolle wird vor jedem Druck vom Drucker gelesen; passt der Auftrag nicht "
         "zur Rolle, bricht der Server ab. In Zeilen wird {datum} durch das heutige Datum ersetzt. "
         "drucker='haupt' (Standard, CUPS) oder 'zweit' (zweiter Etikettendrucker über HTTP, z. B. QL-570 "
-        "mit 62 × 29 mm vorgestanzt; dort wird der Text immer quer über die 62 mm gesetzt)."
+        "mit eigener Rolle; das Layout richtet sich nach der dort gelesenen Rolle)."
     ),
 )
 
@@ -206,7 +206,7 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
     quer: Text quer zur Rolle, für kurze Etiketten, die quer aufgeklebt werden. laenge_mm ist dann
       die Etikett-Höhe (z. B. 25 → 25 × 38 mm auf der 38-mm-Rolle), kein Abschneiden nötig.
     qr: optionaler Inhalt für einen QR-Code links (z. B. eine URL).
-    drucker: 'haupt' (Standard) oder 'zweit' (QL-570, 62 × 29 vorgestanzt, Text immer quer).
+    drucker: 'haupt' (Standard) oder 'zweit' (zweiter Drucker über HTTP; Querformat-Etiketten quer, Hochformat längs).
     """
     return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker))
 
