@@ -1,0 +1,13 @@
+# Beispiel. Token erzeugen:  printf "TOKEN=%s\n" "$(openssl rand -hex 16)" > ql.env && chmod 600 ql.env
+services:
+  ql:
+    build: .
+    restart: unless-stopped
+    devices: ["/dev/usb/lp0:/dev/usb/lp0"]
+    env_file: ql.env
+    environment:
+      QL_MODELL: QL-570          # brother_ql-Modellname, z. B. QL-700, QL-800
+      QL_PAGESIZE: 62x29mm       # Standardformat der CUPS-Freigabe
+    ports:
+      - "631:631"                # CUPS-Freigabe (nur lokales Netz, siehe cupsd.conf)
+      - "8000:8000"              # HTTP-Dienst; besser nur hinter einem Reverse-Proxy mit TLS

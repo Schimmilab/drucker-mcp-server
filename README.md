@@ -66,6 +66,8 @@ Für einen Brother QL, der per USB an einem anderen Rechner hängt (z. B. ein QL
 | `GET /status` | `{"modell": "QL-570", "medium": "62x29"}` — `medium` ist die brother_ql-Label-ID der eingelegten Rolle, vom Gerät gelesen |
 | `POST /print?label=<id>&kopien=<n>` mit PNG im Body, Header `X-Token` | `{"gedruckt": n, "medium": "<id>"}`; passt `label` nicht zur eingelegten Rolle: **409, nichts gedruckt** |
 
+Ein lauffähiges Beispiel (Docker, CUPS-Freigabe + Dienst, am QL-570 erprobt) liegt unter [`beispiele/brother-ql-dienst`](beispiele/brother-ql-dienst/).
+
 Der MCP-Server rendert das Etikett genau in der Punktzahl, die brother_ql für das Label erwartet (z. B. 62 × 29 → 696 × 271). Unterstützt sind alle 28 brother_ql-Formate: endlos 12–103 mm, vorgestanzt 17 × 54 bis 104 × 164, rund Ø 12/24/58. Querformat-Etiketten werden quer beschriftet, Hochformat längs. Die Rolle wird vor jedem Druck gelesen, vom MCP-Server und noch einmal vom Dienst.
 
 ## Warum IPP und nicht der Brother-Rasterstatus
