@@ -141,8 +141,10 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
               drucker: str = "haupt") -> tuple[logik.Medium, logik.Layout, Path]:
     medium = _medium_fuer(drucker)
     if drucker == "zweit" and not medium.endlos:
-        # 62 x 29 vorgestanzt: Text laeuft ueber die 62 mm, Bild exakt im druckbaren Bereich (696 x 271)
-        quer, laenge_mm = True, medium.laenge_mm
+        laenge_mm = medium.laenge_mm
+        # Querformat-Etiketten (62 x 29, 52 x 29 …): Text laeuft ueber die Rollenbreite (Bild 696 x 271).
+        # Hochformat (29 x 90, 38 x 90 …): Text laeuft laengs wie auf der Rolle.
+        quer = medium.breite_mm >= medium.laenge_mm
     # Millisekunden + Prozess-Zaehler: mehrere Vorschauen in derselben Sekunde ueberschrieben sich (29.10.)
     global _zaehler
     _zaehler += 1

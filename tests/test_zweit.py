@@ -20,7 +20,7 @@ def test_brother_ql_endlos():
     assert m.endlos and logik.mm_zu_px(m.breite_mm) == 696
 
 
-@pytest.mark.parametrize("roh", ["", "99x99", "abc", "62x"])
+@pytest.mark.parametrize("roh", ["", "99x99", "abc", "62x", "38x90"])
 def test_brother_ql_unbekannt_abgelehnt(roh):
     with pytest.raises(ValueError):
         logik.medium_aus_brother_ql(roh)
@@ -68,3 +68,31 @@ def test_zweit_druck_schickt_label_und_token(monkeypatch, tmp_path: Path):
     assert gesendet["url"] == "https://ql570.example/print?label=62x29&kopien=2"
     assert gesendet["token"] == "geheim" and gesendet["laenge"] > 0
     assert "2×" in out
+
+
+@pytest.mark.parametrize("label_id", sorted(logik.BROTHER_QL_LABELS))
+def test_jedes_brother_ql_format_trifft_die_punktzahl(label_id):
+    """Rundweg px -> mm -> px darf fuer KEIN Format einen Punkt verlieren, sonst passt das Bild nicht."""
+    breite, laenge, _, _ = logik.BROTHER_QL_LABELS[label_id]
+    m = logik.medium_aus_brother_ql(label_id)
+    assert logik.mm_zu_px(m.breite_mm) == breite
+    assert (m.laenge_mm is None) == (laenge is None)
+    if laenge is not None:
+        assert logik.mm_zu_px(m.laenge_mm) == laenge
+    assert m.text()
+
+
+def test_38x90_heisst_bei_brother_ql_39x90():
+    with pytest.raises(ValueError):
+        logik.medium_aus_brother_ql("38x90")
+    assert "38 × 90" in logik.medium_aus_brother_ql("39x90").text()
+
+
+@pytest.mark.parametrize("label_id,erwartet", [("62x29", (696, 271)), ("29x90", (306, 991)), ("d24", (236, 236))])
+def test_zweit_druckbild_hat_genau_die_brother_ql_groesse(monkeypatch, tmp_path: Path, label_id, erwartet):
+    monkeypatch.setattr(server, "_zweit_status", lambda: {"modell": "QL-570", "medium": label_id})
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, lay, ziel = server._vorschau(["Box 7"], None, "", False, "mittel", drucker="zweit")
+    with Image.open(logik.druckdatei(ziel)) as img:
+        assert img.size == erwartet
+    assert lay.quer == (erwartet[0] >= erwartet[1])

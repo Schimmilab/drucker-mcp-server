@@ -42,9 +42,10 @@ class Medium:
 
     def text(self) -> str:
         if self.roh in BROTHER_QL_LABELS:  # brother_ql: Nennmass zeigen, gerechnet wird mit dem druckbaren Bereich
-            b, _, l = self.roh.partition("x")
-            nenn = f"{b} mm endlos" if not l else f"{b} × {l} mm vorgestanzt"
-            return f"{nenn} (bedruckbar {self.breite_mm:.1f}" + (f" × {self.laenge_mm:.1f} mm)" if l else " mm breit)")
+            _, _, nenn, art = BROTHER_QL_LABELS[self.roh]
+            bed = f"{self.breite_mm:.1f} mm breit" if self.endlos else f"{self.breite_mm:.1f} × {self.laenge_mm:.1f} mm"
+            hinweis = ", Ecken werden nicht bedruckt" if art == "rund" else ""
+            return f"{nenn} mm {art} (bedruckbar {bed}{hinweis})"
         if self.endlos:
             return f"{self.breite_mm:g} mm endlos (Länge frei)"
         return f"{self.breite_mm:g} × {self.laenge_mm:g} mm vorgestanzt"
@@ -69,11 +70,24 @@ def medium_aus_ipp(media_ready: str) -> Medium:
     return Medium(breite, None if laenge == 0 else laenge, media_ready)
 
 
-# brother_ql-Label-IDs -> druckbarer Bereich in Punkten bei 300 dpi (Breite quer zur Rolle, Laenge oder None).
-# Quelle: brother_ql labels.py; 62x29 am 06.12.2026 am QL-570 geprueft (Testdruck 696 x 271 passte exakt).
+# brother_ql-Label-IDs -> (Breite px quer zur Rolle, Laenge px oder None = endlos, Nennmass, Art).
+# Vollstaendig aus brother_ql_next 0.12.0 (labels.ALL_LABELS, dots_printable/tape_size) ausgelesen am 06.12.2026,
+# nicht aus dem Gedaechtnis (dabei fiel auf: das 38x90-Format heisst dort "39x90").
+# 62x29 am QL-570 geprueft (Testdruck 696 x 271 passte exakt). 102/103 nur QL-1050/1060N/1100er.
 BROTHER_QL_LABELS = {
-    "62x29": (696, 271), "29x90": (306, 991), "38x90": (413, 991), "62x100": (696, 1109),
-    "62": (696, None), "38": (413, None), "29": (306, None), "50": (554, None), "12": (106, None),
+    "12": (106, None, "12", "endlos"), "18": (234, None, "18", "endlos"), "29": (306, None, "29", "endlos"),
+    "38": (413, None, "38", "endlos"), "50": (554, None, "50", "endlos"), "54": (590, None, "54", "endlos"),
+    "62": (696, None, "62", "endlos"), "62red": (696, None, "62", "endlos Rot/Schwarz"),
+    "102": (1164, None, "102", "endlos"), "103": (1200, None, "104", "endlos"),
+    "17x54": (165, 566, "17 × 54", "vorgestanzt"), "17x87": (165, 956, "17 × 87", "vorgestanzt"),
+    "23x23": (202, 202, "23 × 23", "vorgestanzt"), "29x42": (306, 425, "29 × 42", "vorgestanzt"),
+    "29x90": (306, 991, "29 × 90", "vorgestanzt"), "39x90": (413, 991, "38 × 90", "vorgestanzt"),
+    "39x48": (425, 495, "39 × 48", "vorgestanzt"), "52x29": (578, 271, "52 × 29", "vorgestanzt"),
+    "54x29": (598, 271, "54 × 29", "vorgestanzt"), "60x86": (672, 954, "60 × 87", "vorgestanzt"),
+    "62x29": (696, 271, "62 × 29", "vorgestanzt"), "62x100": (696, 1109, "62 × 100", "vorgestanzt"),
+    "102x51": (1164, 526, "102 × 51", "vorgestanzt"), "102x152": (1164, 1660, "102 × 153", "vorgestanzt"),
+    "103x164": (1200, 1822, "104 × 164", "vorgestanzt"),
+    "d12": (94, 94, "Ø 12", "rund"), "d24": (236, 236, "Ø 24", "rund"), "d58": (618, 618, "Ø 58", "rund"),
 }
 
 
@@ -89,7 +103,7 @@ def medium_aus_brother_ql(label_id: str) -> Medium:
     roh = (label_id or "").strip()
     if roh not in BROTHER_QL_LABELS:
         raise ValueError(f"Unbekanntes brother_ql-Label: {label_id!r} (bekannt: {', '.join(BROTHER_QL_LABELS)})")
-    breite, laenge = BROTHER_QL_LABELS[roh]
+    breite, laenge, _, _ = BROTHER_QL_LABELS[roh]
     return Medium(_px_zu_mm(breite), None if laenge is None else _px_zu_mm(laenge), roh)
 
 

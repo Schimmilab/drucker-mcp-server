@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (2026-12-06)
+
+- **Alle 28 brother_ql-Formate** für den zweiten Drucker: Endlos 12–103 mm (inkl. `62red`), vorgestanzt 17 × 54 bis 104 × 164, rund Ø 12/24/58. Tabelle aus `brother_ql_next 0.12.0` ausgelesen, nicht von Hand. Korrektur: das 38 × 90-Format heißt dort `39x90` (0.2.0 hatte `38x90`).
+- Vorgestanzt auf dem zweiten Drucker: Querformat (62 × 29 …) → Text quer, Hochformat (29 × 90 …) → Text längs. Test: Druckbild exakt in brother_ql-Größe für 62x29, 29x90, d24; Rundweg px → mm → px für jedes Format.
+
 ## 0.2.0 (2026-12-06)
 
 - **Zweiter Etikettendrucker über HTTP** (`drucker='zweit'` in `etikett_rolle`, `etikett_vorschau`, `etikett_drucken`; `drucker_liste` zeigt ihn mit Rolle). Gedacht für einen USB-Brother an einem anderen Rechner, der einen kleinen brother_ql-Dienst anbietet (`GET /status`, `POST /print?label=…&kopien=…` mit `X-Token`). Konfiguration: `DRUCKER_ETIKETT2_URL` und `DRUCKER_ETIKETT2_TOKEN` oder `DRUCKER_ETIKETT2_KEYCHAIN`.
