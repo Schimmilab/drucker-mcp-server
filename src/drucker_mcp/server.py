@@ -97,7 +97,7 @@ def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
     breite, laenge, zweifarbig = niimbot.format_der_rolle(rolle)
     if breite != 50:
         raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: bisher ist nur 50 mm am Gerät geprüft.")
-    nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - 2 * niimbot.RAND_LAENGS_PX)
+    nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX)
     farbe = "Rot/Schwarz" if zweifarbig else "Schwarz"
     return logik.Medium(logik._px_zu_mm(niimbot.KOPF_PX), nutz_laenge, f"niimbot:{rolle.barcode}",
                         zweifarbig=zweifarbig,
@@ -174,8 +174,8 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
                         rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
                         rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)
-    if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. 1 mm Rand oben/unten = genau das Druckbild
-        voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + 2 * niimbot.RAND_LAENGS_PX)
+    if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. Rand (1 mm oben, 2 mm unten) = genau das Druckbild
+        voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + niimbot.RAND_LAENGS_PX)
         with Image.open(ziel) as etikett:
             bild = niimbot.druckbild(etikett, voll)
         bild.save(ziel)
@@ -242,7 +242,7 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
       die Etikett-Höhe (z. B. 25 → 25 × 38 mm auf der 38-mm-Rolle), kein Abschneiden nötig.
     qr: optionaler Inhalt für einen QR-Code links (z. B. eine URL).
     drucker: 'haupt' (Standard), 'zweit' (zweiter Drucker über HTTP; Querformat-Etiketten quer, Hochformat längs)
-      oder 'niimbot' (USB; Text immer quer über die Rollenbreite, 1 mm Rand oben/unten).
+      oder 'niimbot' (USB; Text immer quer über die Rollenbreite, 1 mm Rand oben, 2 mm unten).
     rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
       Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
     """

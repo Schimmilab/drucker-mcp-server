@@ -94,7 +94,7 @@ ROTROLLE = server._niimbot_medium(niimbot.Rolle("121725091", "S", 330, 0, 2))
 
 def test_medium_50x30_mit_rand():
     assert logik.mm_zu_px(WEISS.breite_mm) == 560
-    assert logik.mm_zu_px(WEISS.laenge_mm) == 354 - 24
+    assert logik.mm_zu_px(WEISS.laenge_mm) == 354 - 36
     assert not WEISS.zweifarbig and ROTROLLE.zweifarbig
 
 
@@ -106,9 +106,10 @@ def test_druckbild_rahmen_liegt_im_rand(tmp_path: Path):
     assert bild.size == (560, 354)
     zeilen = niimbot.zeilen_bits(bild)
     belegt = [y for y, (k, r) in enumerate(zeilen) if any(k) or any(r)]
-    # 1 mm (12 px) oben und unten bleiben frei, der Rahmen beginnt direkt danach
-    assert belegt[0] >= 12 and belegt[-1] <= 354 - 12
-    assert belegt[0] <= 16 and belegt[-1] >= 354 - 17
+    # 1 mm (12 px) oben und 2 mm (24 px) unten bleiben frei: der B2 Pro druckt die
+    # letzten ~1,4 mm nicht (am Gerät gemessen 21.12.2026). Der Rahmen beginnt direkt danach.
+    assert belegt[0] >= 12 and belegt[-1] <= 354 - 24
+    assert belegt[0] <= 16 and belegt[-1] >= 354 - 29
 
 
 def test_rot_auf_rot_rolle(tmp_path: Path):

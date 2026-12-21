@@ -24,7 +24,9 @@ from PIL import Image
 USB_VID = 0x3513      # Niimbot
 DPI = 300             # B2 Pro
 KOPF_PX = 560         # Druckbreite quer zur Rolle bei 50 mm Rollenbreite (am B2 Pro geprüft)
-RAND_LAENGS_PX = 12   # je 1 mm oben/unten frei: der Drucker erreicht die Etikettkante nicht ganz (21.12.2026)
+RAND_OBEN_PX = 12    # 1 mm: oben sitzt der Rahmen am Gerät sauber (21.12.2026)
+RAND_UNTEN_PX = 24   # 2 mm: unten druckt der B2 Pro die letzten ~1,4 mm nicht (gemessen 21.12.2026)
+RAND_LAENGS_PX = RAND_OBEN_PX + RAND_UNTEN_PX   # zusammen, für die Nutzlänge
 
 ETIKETTENART = {1: "Lücke", 2: "Schwarzmarke", 3: "endlos", 4: "perforiert", 5: "transparent"}
 
@@ -180,12 +182,12 @@ def zeile_zweifarbig(y: int, k: bytes, r: bytes) -> bytes:
 
 
 def druckbild(etikett: Image.Image, laenge_mm: float) -> Image.Image:
-    """Etikett (Breite = Kopf) mittig auf die volle Etikettlänge setzen, 1 mm Rand oben/unten."""
+    """Etikett (Breite = Kopf) auf die volle Etikettlänge setzen: 1 mm Rand oben, 2 mm unten."""
     voll = round(laenge_mm / 25.4 * DPI)
-    if etikett.width != KOPF_PX or etikett.height > voll - 2 * RAND_LAENGS_PX:
-        raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - 2 * RAND_LAENGS_PX} px")
+    if etikett.width != KOPF_PX or etikett.height > voll - RAND_LAENGS_PX:
+        raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - RAND_LAENGS_PX} px")
     bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
-    bild.paste(etikett.convert("RGB"), (0, RAND_LAENGS_PX))
+    bild.paste(etikett.convert("RGB"), (0, RAND_OBEN_PX))
     return bild
 
 

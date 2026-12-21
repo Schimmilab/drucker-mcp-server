@@ -79,7 +79,7 @@ Niimbot-Drucker (am **B2 Pro** erprobt) sprechen über das USB-Kabel dasselbe se
 - **Rolle per RFID:** Jede Niimbot-Rolle hat ein RFID-Tag mit Artikelnummer, Zähler und **Etikettenart** (Lücke, Schwarzmarke …). Die Etikettenart wird vor jedem Druck gelesen und an den Drucker gegeben; mit der falschen schiebt er mehrere Etiketten durch.
 - **Größe:** steht nicht im Tag. Bekannte Artikelnummern sind eingebaut (50 × 30 weiß, 50 × 30 Rot/Schwarz), weitere über `DRUCKER_NIIMBOT_ROLLEN`. Unbekannte Rolle → Abbruch mit der Artikelnummer in der Meldung.
 - **Rot/Schwarz:** auf Rot/Schwarz-Rollen `rote_zeilen=[2]` (Zeilennummern ab 1) und `rahmen_rot=True`. Auf einer einfarbigen Rolle wird Rot abgelehnt.
-- **Layout:** Text quer über die 50 mm, Druckbreite 560 Punkte bei 300 dpi, je 1 mm Rand oben und unten (der Drucker erreicht die Etikettkante nicht ganz). Die Vorschau zeigt genau das Druckbild.
+- **Layout:** Text quer über die 50 mm, Druckbreite 560 Punkte bei 300 dpi, 1 mm Rand oben und 2 mm unten (am Gerät gemessen: unten druckt der B2 Pro die letzten ~1,4 mm nicht). Die Vorschau zeigt genau das Druckbild.
 - Vor dem Druck wird die Rolle erneut gelesen; wurde sie seit der Vorschau gewechselt, wird nicht gedruckt.
 - ⚠️ Der Zähler im Tag zählt Druckaufträge, nicht Etiketten.
 
