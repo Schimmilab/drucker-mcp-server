@@ -69,8 +69,7 @@ class H(BaseHTTPRequestHandler):
                 if rolle.barcode != barcode:
                     return self._json(409, {"fehler": f"Rolle {rolle.barcode} eingelegt, Auftrag will {barcode} — nichts gedruckt",
                                             **rolle_json(rolle)})
-                for _ in range(kopien):
-                    v.drucken(bild, rolle, zweifarbig=zweifarbig)
+                v.drucken(bild, rolle, zweifarbig=zweifarbig, kopien=kopien)
         except Exception as e:
             return self._json(503, {"fehler": str(e)})
         self._json(200, {"gedruckt": kopien, **rolle_json(rolle)})

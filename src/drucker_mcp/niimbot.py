@@ -282,15 +282,22 @@ class Verbindung:
     def rolle(self) -> Rolle:
         return rolle_aus_rfid(self.frage(0x1A, b"\x01", 0x1B))
 
-    def drucken(self, bild: Image.Image, rolle: Rolle, zweifarbig: bool, dichte: int = 3) -> None:
+    def drucken(self, bild: Image.Image, rolle: Rolle, zweifarbig: bool, dichte: int = 3, kopien: int = 1) -> None:
+        """Ein Auftrag; Kopien zählt der Drucker selbst (PrintStart + SetPageSize).
+
+        Nicht mehrere Aufträge hintereinander schicken: nach PrintEnd ist der B2 Pro noch
+        beschäftigt und beantwortet den nächsten PageStart nicht (am Gerät 21.12.2026).
+        """
         if not 1 <= dichte <= 5:
             raise ValueError("dichte 1–5")
+        if not 1 <= kopien <= 99:
+            raise ValueError("kopien 1–99")
         w, h = bild.size
         self.frage(0x21, bytes([dichte]), 0x31)
         self.frage(0x23, bytes([rolle.art]), 0x33)
-        self.frage(0x01, b"\x00\x01\x00\x00\x00\x00" + (b"\x01" if zweifarbig else b"\x00"), 0x02)
+        self.frage(0x01, struct.pack(">H", kopien) + b"\x00\x00\x00\x00" + (b"\x01" if zweifarbig else b"\x00"), 0x02)
         self.frage(0x03, b"\x01", 0x04)
-        self.frage(0x13, struct.pack(">HHH", h, w, 1), 0x14)
+        self.frage(0x13, struct.pack(">HHH", h, w, kopien), 0x14)
         for y, (k, r) in enumerate(zeilen_bits(bild)):
             if zweifarbig:
                 self._s.write(paket(0x8A, zeile_zweifarbig(y, k, r)))
@@ -299,9 +306,9 @@ class Verbindung:
                 self._s.write(paket(cmd, daten))
             time.sleep(0.004)
         self.frage(0xE3, b"\x01", 0xE4, warte=5)   # vorher kommen Fortschrittsmeldungen 0xD3
-        for _ in range(60):
+        for _ in range(60 * kopien):
             st = self.frage(0xA3, b"\x01", 0xB3)
-            if st[:2] == b"\x00\x01":
+            if len(st) >= 2 and int.from_bytes(st[:2], "big") >= kopien:
                 break
             time.sleep(0.3)
         else:

@@ -213,3 +213,27 @@ def test_schmale_eckige_rolle_bleibt_abgelehnt(monkeypatch):
     monkeypatch.setenv("DRUCKER_NIIMBOT_ROLLEN", '{"999": "40x30"}')
     with pytest.raises(ValueError):
         server._niimbot_medium(niimbot.Rolle("999", "S", 1, 0, 1))
+
+
+# ── Kopien: EIN Auftrag, der Drucker zählt (Anlass 21.12.2026: 2. Auftrag → 0x03 ohne Antwort) ──
+
+def test_kopien_ein_auftrag_mit_anzahl_im_printstart_und_pagesize(monkeypatch):
+    fragen, status = [], iter([b"\x00\x01", b"\x00\x02", b"\x00\x03"])
+
+    class S:
+        def write(self, b): pass
+
+    def fake_frage(self, cmd, daten, erwartet, warte=1.0):
+        fragen.append((cmd, daten))
+        return next(status) + b"\x00\x00" if cmd == 0xA3 else b"\x01"
+
+    monkeypatch.setattr(niimbot.Verbindung, "frage", fake_frage)
+    monkeypatch.setattr(niimbot.time, "sleep", lambda s: None)
+    v = niimbot.Verbindung.__new__(niimbot.Verbindung)
+    v._s = S()
+    v.drucken(Image.new("1", (560, 354), 1), niimbot.Rolle("x", "S", 1, 0, 1), zweifarbig=False, kopien=3)
+    cmds = [c for c, _ in fragen]
+    assert cmds.count(0x01) == 1 and cmds.count(0xF3) == 1      # ein Auftrag, nicht drei
+    assert dict(fragen)[0x01][:2] == b"\x00\x03"               # PrintStart: 3 Seiten
+    assert dict(fragen)[0x13][-2:] == b"\x00\x03"              # SetPageSize: 3 Kopien
+    assert cmds.count(0xA3) == 3                                 # wartet, bis 3 gedruckt sind

@@ -313,8 +313,7 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
             if f"niimbot:{rolle.barcode}" != medium.roh:
                 raise RuntimeError(f"Rolle gewechselt ({rolle.text()}), Etikett war für {medium.text()} gebaut.")
             with Image.open(logik.druckdatei(ziel)) as bild:
-                for _ in range(kopien):
-                    v.drucken(bild, rolle, zweifarbig=medium.zweifarbig)
+                v.drucken(bild, rolle, zweifarbig=medium.zweifarbig, kopien=kopien)
         return f"Gedruckt auf dem Niimbot: {kopien}×\n" + _beschreibung(medium, lay, ziel)
     if drucker == "zweit":
         # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei Abweichung ab (409).
