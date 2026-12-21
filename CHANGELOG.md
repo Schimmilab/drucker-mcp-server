@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (2026-12-21)
+
+- **Niimbot: Kopien als ein Auftrag.** `kopien > 1` schickte bisher mehrere Druckaufträge direkt hintereinander; der B2 Pro beantwortet den zweiten nicht (PageStart ohne Antwort), es kam nur ein Etikett. Jetzt steht die Anzahl in PrintStart und SetPageSize, der Drucker druckt die Kopien selbst; gewartet wird, bis alle gedruckt sind. Am Gerät: 3 Kopien, RFID-Zähler 2 → 5 (zählt Etiketten). Test mit Sabotage.
+
 ## 0.3.0 (2026-12-21)
 
 - **Niimbot rund** (Ø 34 mm, Rot/Schwarz, am B2 Pro erprobt): Kreisrahmen mit 2 mm Rand statt Rechteck, Text im Quadrat darin; die schmale Rolle läuft mittig unter dem Kopf. Weitere runde Rollen über `DRUCKER_NIIMBOT_ROLLEN` mit `" rund"`.
