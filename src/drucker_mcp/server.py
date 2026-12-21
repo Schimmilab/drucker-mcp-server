@@ -15,6 +15,8 @@ Konfiguration ueber Umgebungsvariablen, nichts ist fest verdrahtet:
   DRUCKER_ETIKETT2_URL  zweiter Etikettendrucker als HTTP-Dienst (brother_ql), z. B. https://ql570.leitstand…
   DRUCKER_ETIKETT2_TOKEN  Token fuer dessen POST /print (alternativ DRUCKER_ETIKETT2_KEYCHAIN = Keychain-Dienst)
   DRUCKER_NIIMBOT_PORT  serieller Port eines Niimbot per USB (sonst automatisch ueber USB-VID 0x3513)
+  DRUCKER_NIIMBOT_URL   Niimbot als HTTP-Dienst im Netz (beispiele/niimbot-dienst) statt USB am eigenen Rechner
+  DRUCKER_NIIMBOT_TOKEN  Token fuer dessen POST /print (alternativ DRUCKER_NIIMBOT_KEYCHAIN = Keychain-Dienst)
   DRUCKER_NIIMBOT_ROLLEN  weitere Niimbot-Rollen als JSON {"Artikelnummer": "50x30"} bzw. "50x30 rot"
 """
 from __future__ import annotations
@@ -111,19 +113,36 @@ def _zweit_url() -> str:
     return u
 
 
-def _zweit_token() -> str:
-    if os.environ.get("DRUCKER_ETIKETT2_TOKEN"):
-        return os.environ["DRUCKER_ETIKETT2_TOKEN"]
-    dienst = os.environ.get("DRUCKER_ETIKETT2_KEYCHAIN")
+def _token(praefix: str, wofuer: str) -> str:
+    if os.environ.get(praefix + "_TOKEN"):
+        return os.environ[praefix + "_TOKEN"]
+    dienst = os.environ.get(praefix + "_KEYCHAIN")
     if dienst:
         r = subprocess.run(["security", "find-generic-password", "-s", dienst, "-w"],
                            capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
-    raise RuntimeError("Kein Token für den zweiten Etikettendrucker (DRUCKER_ETIKETT2_TOKEN oder _KEYCHAIN).")
+    raise RuntimeError(f"Kein Token für {wofuer} ({praefix}_TOKEN oder _KEYCHAIN).")
 
 
-def _http_json(req: urllib.request.Request) -> dict:
+def _zweit_token() -> str:
+    return _token("DRUCKER_ETIKETT2", "den zweiten Etikettendrucker")
+
+
+def _niimbot_url() -> str:
+    return os.environ.get("DRUCKER_NIIMBOT_URL", "").rstrip("/")
+
+
+def _niimbot_rolle() -> niimbot.Rolle:
+    """Rolle lesen: über den HTTP-Dienst, wenn DRUCKER_NIIMBOT_URL gesetzt ist, sonst per USB."""
+    if _niimbot_url():
+        d = _http_json(urllib.request.Request(_niimbot_url() + "/status"), "Niimbot-Dienst")
+        return niimbot.Rolle(str(d["barcode"]), str(d["serie"]), int(d["gesamt"]), int(d["verbraucht"]), int(d["art"]))
+    with niimbot.Verbindung() as v:
+        return v.rolle()
+
+
+def _http_json(req: urllib.request.Request, wer: str = "Zweiter Etikettendrucker") -> dict:
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
             return json.loads(r.read().decode())
@@ -132,24 +151,23 @@ def _http_json(req: urllib.request.Request) -> dict:
             fehler = json.loads(e.read().decode()).get("fehler", "")
         except Exception:
             fehler = ""
-        raise RuntimeError(f"Zweiter Etikettendrucker: HTTP {e.code} {fehler}".strip()) from None
+        raise RuntimeError(f"{wer}: HTTP {e.code} {fehler}".strip()) from None
 
 
 def _zweit_status() -> dict:
     return _http_json(urllib.request.Request(_zweit_url() + "/status"))
 
 
-def _http_post(url: str, daten: bytes, token: str) -> dict:
+def _http_post(url: str, daten: bytes, token: str, wer: str = "Zweiter Etikettendrucker") -> dict:
     return _http_json(urllib.request.Request(url, data=daten, method="POST",
-                                             headers={"X-Token": token, "Content-Type": "image/png"}))
+                                             headers={"X-Token": token, "Content-Type": "image/png"}), wer)
 
 
 def _medium_fuer(drucker: str) -> logik.Medium:
     if _pruefe_drucker(drucker) == "zweit":
         return logik.medium_aus_brother_ql(str(_zweit_status().get("medium", "")))
     if drucker == "niimbot":
-        with niimbot.Verbindung() as v:
-            return _niimbot_medium(v.rolle())
+        return _niimbot_medium(_niimbot_rolle())
     return _medium()
 
 
@@ -202,11 +220,12 @@ def drucker_liste() -> str:
                 rolle = f"nicht lesbar: {e}"
         name = d["name"] + (" (Standard)" if d["standard"] else "")
         zeilen.append(f"| {name} | {d['status']} | {rolle} |")
-    if niimbot.port_finden():
+    if _niimbot_url() or niimbot.port_finden():
+        weg = "HTTP" if _niimbot_url() else "USB"
         try:
-            zeilen.append(f"| Niimbot per USB (drucker='niimbot') | bereit | {_medium_fuer('niimbot').text()} |")
+            zeilen.append(f"| Niimbot per {weg} (drucker='niimbot') | bereit | {_medium_fuer('niimbot').text()} |")
         except Exception as e:
-            zeilen.append(f"| Niimbot per USB (drucker='niimbot') | Rolle nicht lesbar | {e} |")
+            zeilen.append(f"| Niimbot per {weg} (drucker='niimbot') | Rolle nicht lesbar | {e} |")
     if os.environ.get("DRUCKER_ETIKETT2_URL"):
         try:
             st = _zweit_status()
@@ -261,6 +280,14 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
     medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot)
+    if drucker == "niimbot" and _niimbot_url():
+        # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei anderer Artikelnummer ab (409).
+        barcode = medium.roh.removeprefix("niimbot:")
+        url = f"{_niimbot_url()}/print?" + urllib.parse.urlencode(
+            {"barcode": barcode, "zweifarbig": int(medium.zweifarbig), "kopien": kopien})
+        antwort = _http_post(url, logik.druckdatei(ziel).read_bytes(),
+                             _token("DRUCKER_NIIMBOT", "den Niimbot-Dienst"), "Niimbot-Dienst")
+        return f"Gedruckt auf dem Niimbot (Netz): {antwort.get('gedruckt', '?')}×\n" + _beschreibung(medium, lay, ziel)
     if drucker == "niimbot":
         with niimbot.Verbindung() as v:
             rolle = v.rolle()   # vor dem Druck erneut lesen: Rolle seit der Vorschau gewechselt?

@@ -2,6 +2,7 @@
 
 Die Bytefolgen stammen aus dem echten B2 Pro (21.12.2026), nicht aus selbst erdachten Beispielen.
 """
+import io
 from pathlib import Path
 
 import pytest
@@ -142,3 +143,34 @@ def test_gemischt_farbbytes_nur_fuer_belegte_maskenbytes():
     # leeres Maskenbyte in der Mitte bekommt KEIN Farbbyte (niimbluelib), sonst verrutscht die Farbe
     (k, r), = niimbot.zeilen_bits(_bild({0: (0, 0, 0), 17: (255, 0, 0)}, breite=24))
     assert niimbot.zeile_zweifarbig(0, k, r) == bytes.fromhex("03 0000 01 800040 00 40")
+
+
+# ── Niimbot über den HTTP-Dienst (DRUCKER_NIIMBOT_URL) ─────────────────────────
+
+def test_netz_rolle_kommt_vom_dienst_nicht_vom_usb(monkeypatch):
+    monkeypatch.setenv("DRUCKER_NIIMBOT_URL", "https://niimbot.example/")
+    monkeypatch.setattr(server, "_http_json", lambda req, wer="": {
+        "barcode": "121725091", "serie": "S", "gesamt": 330, "verbraucht": 4, "art": 2, "text": "x"})
+    monkeypatch.setattr(niimbot, "Verbindung", lambda *a, **k: (_ for _ in ()).throw(AssertionError("USB benutzt")))
+    medium = server._medium_fuer("niimbot")
+    assert medium.zweifarbig and medium.roh == "niimbot:121725091"
+
+
+def test_netz_druck_schickt_barcode_farbe_kopien_token_und_druckbild(monkeypatch, tmp_path: Path):
+    gesendet = {}
+
+    def fake_post(url, daten, token, wer=""):
+        gesendet.update(url=url, token=token, bild=Image.open(io.BytesIO(daten)).size)
+        return {"gedruckt": 2}
+
+    monkeypatch.setenv("DRUCKER_NIIMBOT_URL", "https://niimbot.example")
+    monkeypatch.setenv("DRUCKER_NIIMBOT_TOKEN", "geheim")
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: niimbot.Rolle("121725091", "S", 330, 4, 2))
+    monkeypatch.setattr(server, "_http_post", fake_post)
+    monkeypatch.setattr(niimbot, "Verbindung", lambda *a, **k: (_ for _ in ()).throw(AssertionError("USB benutzt")))
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    antwort = server.etikett_drucken(["Test", "{datum}"], drucker="niimbot", rote_zeilen=[2], kopien=2)
+    assert "Netz" in antwort and "2×" in antwort
+    assert gesendet["url"] == "https://niimbot.example/print?barcode=121725091&zweifarbig=1&kopien=2"
+    assert gesendet["token"] == "geheim"
+    assert gesendet["bild"] == (560, 354)   # volles Druckbild inkl. Rand, nicht das Nutzfeld

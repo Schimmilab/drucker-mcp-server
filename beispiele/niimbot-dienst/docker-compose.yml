@@ -1,0 +1,9 @@
+services:
+  niimbot:
+    build: {context: ../.., dockerfile: beispiele/niimbot-dienst/Dockerfile}
+    restart: unless-stopped
+    # Pfad aus /dev/serial/by-id/ nehmen: bleibt gleich, auch wenn sich ttyACM0/1 verschiebt
+    devices: ["/dev/serial/by-id/HIER-EINTRAGEN:/dev/niimbot"]
+    environment: {DRUCKER_NIIMBOT_PORT: /dev/niimbot}
+    env_file: niimbot.env     # TOKEN=...
+    ports: ["127.0.0.1:8000:8000"]
