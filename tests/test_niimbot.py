@@ -1,0 +1,143 @@
+"""Niimbot per USB: Pakete, RFID der Rolle, Zeilenkodierung, Layout. Ohne Gerät.
+
+Die Bytefolgen stammen aus dem echten B2 Pro (21.12.2026), nicht aus selbst erdachten Beispielen.
+"""
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from drucker_mcp import logik, niimbot, server
+
+# RFID-Antwort der Rot/Schwarz-Rolle, am B2 Pro gelesen
+RFID_ROT = bytes.fromhex("881d3853291f1080" "09" + b"121725091".hex() + "10" + b"PZ1I824702000616".hex()
+                         + "014a0001020113")
+
+
+def test_paket_wie_am_geraet():
+    # RFID-Abfrage, so an den B2 Pro geschickt und beantwortet
+    assert niimbot.paket(0x1A, b"\x01") == bytes.fromhex("5555 1a 01 01 1a aaaa")
+
+
+def test_pakete_lesen_rundweg_und_kaputte_pruefsumme():
+    gut = niimbot.paket(0x1B, RFID_ROT)
+    kaputt = bytearray(niimbot.paket(0x31, b"\x01"))
+    kaputt[-3] ^= 0xFF
+    puffer = bytearray(b"\x00\x13" + bytes(kaputt) + gut)
+    assert niimbot.pakete_lesen(puffer) == [(0x1B, RFID_ROT)]   # das kaputte fällt raus, das gute kommt an
+
+
+def test_pakete_lesen_wartet_auf_rest():
+    p = niimbot.paket(0x14, b"\x01\x00")
+    puffer = bytearray(p[:5])
+    assert niimbot.pakete_lesen(puffer) == []
+    puffer.extend(p[5:])
+    assert niimbot.pakete_lesen(puffer) == [(0x14, b"\x01\x00")]
+
+
+def test_rfid_der_rot_rolle():
+    r = niimbot.rolle_aus_rfid(RFID_ROT)
+    assert (r.barcode, r.serie, r.gesamt, r.verbraucht, r.art) == ("121725091", "PZ1I824702000616", 330, 1, 2)
+
+
+@pytest.mark.parametrize("daten", [b"", b"\x00" * 20, RFID_ROT[:12], RFID_ROT[:-4]])
+def test_rfid_ohne_rolle_oder_abgeschnitten_wird_rot(daten):
+    with pytest.raises(ValueError):
+        niimbot.rolle_aus_rfid(daten)
+
+
+def test_unbekannte_rolle_bricht_ab(monkeypatch):
+    monkeypatch.delenv("DRUCKER_NIIMBOT_ROLLEN", raising=False)
+    fremd = niimbot.Rolle("99999999", "X", 100, 0, 1)
+    with pytest.raises(ValueError, match="99999999"):
+        niimbot.format_der_rolle(fremd)
+    monkeypatch.setenv("DRUCKER_NIIMBOT_ROLLEN", '{"99999999": "40x30 rot"}')
+    assert niimbot.format_der_rolle(fremd) == (40, 30, True)
+
+
+def _bild(pixel: dict[int, tuple[int, int, int]], breite=16) -> Image.Image:
+    img = Image.new("RGB", (breite, 1), (255, 255, 255))
+    for x, f in pixel.items():
+        img.putpixel((x, 0), f)
+    return img
+
+
+def test_zeile_gemischt_maske_und_farbbytes():
+    # Pixel 0 schwarz, Pixel 9 rot -> Maske 80 40, rot nur im zweiten Maskenbyte
+    (k, r), = niimbot.zeilen_bits(_bild({0: (0, 0, 0), 9: (255, 0, 0)}))
+    assert (k, r) == (b"\x80\x00", b"\x00\x40")
+    assert niimbot.zeile_zweifarbig(7, k, r) == bytes.fromhex("03 0007 01 8040 00 40")
+
+
+def test_zeile_nur_rot_nur_schwarz_leer():
+    (k, r), = niimbot.zeilen_bits(_bild({3: (230, 10, 10)}))
+    assert niimbot.zeile_zweifarbig(1, k, r) == bytes.fromhex("01 85 0001 01 1000")
+    (k, r), = niimbot.zeilen_bits(_bild({3: (0, 0, 0)}))
+    assert niimbot.zeile_zweifarbig(1, k, r) == bytes.fromhex("02 85 0001 01 1000")
+    (k, r), = niimbot.zeilen_bits(_bild({}))
+    assert niimbot.zeile_zweifarbig(1, k, r) == bytes.fromhex("00 84 0001 01")
+
+
+def test_einfarbig_wie_am_geraet():
+    assert niimbot.zeile_einfarbig(2, b"\xff\x00") == (0x85, bytes.fromhex("0002 000000 01 ff00"))
+
+
+def test_grau_wird_nicht_gedruckt():
+    # helles Grau ist weder schwarz noch rot: sonst druckt Kantenglättung als Schmutz
+    (k, r), = niimbot.zeilen_bits(_bild({0: (200, 200, 200), 1: (230, 160, 160)}))
+    assert not any(k) and not any(r)
+
+
+WEISS = server._niimbot_medium(niimbot.Rolle("10262260", "S", 230, 0, 1))
+ROTROLLE = server._niimbot_medium(niimbot.Rolle("121725091", "S", 330, 0, 2))
+
+
+def test_medium_50x30_mit_rand():
+    assert logik.mm_zu_px(WEISS.breite_mm) == 560
+    assert logik.mm_zu_px(WEISS.laenge_mm) == 354 - 24
+    assert not WEISS.zweifarbig and ROTROLLE.zweifarbig
+
+
+def test_druckbild_rahmen_liegt_im_rand(tmp_path: Path):
+    ziel = tmp_path / "e.png"
+    logik.rendern(["Gewindeeinsätze", "M3"], WEISS, ziel, laenge_mm=WEISS.laenge_mm, quer=True, rahmen=True)
+    with Image.open(ziel) as e:
+        bild = niimbot.druckbild(e, 30)
+    assert bild.size == (560, 354)
+    zeilen = niimbot.zeilen_bits(bild)
+    belegt = [y for y, (k, r) in enumerate(zeilen) if any(k) or any(r)]
+    # 1 mm (12 px) oben und unten bleiben frei, der Rahmen beginnt direkt danach
+    assert belegt[0] >= 12 and belegt[-1] <= 354 - 12
+    assert belegt[0] <= 16 and belegt[-1] >= 354 - 17
+
+
+def test_rot_auf_rot_rolle(tmp_path: Path):
+    ziel = tmp_path / "r.png"
+    logik.rendern(["Ferment", "{datum}"], ROTROLLE, ziel, laenge_mm=ROTROLLE.laenge_mm, quer=True,
+                  rote_zeilen=[2], rahmen_rot=True)
+    with Image.open(ziel) as e:
+        zeilen = niimbot.zeilen_bits(e)
+    assert any(any(k) for k, _ in zeilen) and any(any(r) for _, r in zeilen)
+
+
+def test_rot_auf_weisser_rolle_wird_abgelehnt(tmp_path: Path):
+    with pytest.raises(ValueError, match="Rot/Schwarz"):
+        logik.rendern(["X"], WEISS, tmp_path / "x.png", laenge_mm=WEISS.laenge_mm, quer=True, rote_zeilen=[1])
+
+
+def test_rote_zeile_ausserhalb_wird_abgelehnt(tmp_path: Path):
+    with pytest.raises(ValueError, match="gibt es nicht"):
+        logik.rendern(["X"], ROTROLLE, tmp_path / "x.png", laenge_mm=ROTROLLE.laenge_mm, quer=True, rote_zeilen=[2])
+
+
+def test_ohne_rot_bleibt_alles_schwarz(tmp_path: Path):
+    ziel = tmp_path / "s.png"
+    logik.rendern(["Nur schwarz"], ROTROLLE, ziel, laenge_mm=ROTROLLE.laenge_mm, quer=True, rahmen=True)
+    with Image.open(ziel) as e:
+        assert not niimbot.hat_rot(e)
+
+
+def test_gemischt_farbbytes_nur_fuer_belegte_maskenbytes():
+    # leeres Maskenbyte in der Mitte bekommt KEIN Farbbyte (niimbluelib), sonst verrutscht die Farbe
+    (k, r), = niimbot.zeilen_bits(_bild({0: (0, 0, 0), 17: (255, 0, 0)}, breite=24))
+    assert niimbot.zeile_zweifarbig(0, k, r) == bytes.fromhex("03 0000 01 800040 00 40")

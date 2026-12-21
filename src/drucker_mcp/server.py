@@ -14,6 +14,8 @@ Konfiguration ueber Umgebungsvariablen, nichts ist fest verdrahtet:
   DRUCKER_CHROME        Pfad zu Chrome/Chromium fuer Markdown -> PDF
   DRUCKER_ETIKETT2_URL  zweiter Etikettendrucker als HTTP-Dienst (brother_ql), z. B. https://ql570.leitstand…
   DRUCKER_ETIKETT2_TOKEN  Token fuer dessen POST /print (alternativ DRUCKER_ETIKETT2_KEYCHAIN = Keychain-Dienst)
+  DRUCKER_NIIMBOT_PORT  serieller Port eines Niimbot per USB (sonst automatisch ueber USB-VID 0x3513)
+  DRUCKER_NIIMBOT_ROLLEN  weitere Niimbot-Rollen als JSON {"Artikelnummer": "50x30"} bzw. "50x30 rot"
 """
 from __future__ import annotations
 
@@ -29,8 +31,9 @@ import urllib.request
 from pathlib import Path
 
 from fastmcp import FastMCP
+from PIL import Image
 
-from drucker_mcp import cups, ipp, logik
+from drucker_mcp import cups, ipp, logik, niimbot
 
 AUSGABE = Path(os.environ.get("DRUCKER_AUSGABE") or Path.home() / ".cache" / "drucker-mcp")
 
@@ -45,7 +48,9 @@ mcp = FastMCP(
         "Die eingelegte Etikettenrolle wird vor jedem Druck vom Drucker gelesen; passt der Auftrag nicht "
         "zur Rolle, bricht der Server ab. In Zeilen wird {datum} durch das heutige Datum ersetzt. "
         "drucker='haupt' (Standard, CUPS) oder 'zweit' (zweiter Etikettendrucker über HTTP, z. B. QL-570 "
-        "mit eigener Rolle; das Layout richtet sich nach der dort gelesenen Rolle)."
+        "mit eigener Rolle; das Layout richtet sich nach der dort gelesenen Rolle) oder 'niimbot' "
+        "(Niimbot per USB; die Rolle wird über ihr RFID-Tag erkannt, auf Rot/Schwarz-Rollen gehen "
+        "rote_zeilen und rahmen_rot)."
     ),
 )
 
@@ -79,13 +84,24 @@ def _medium() -> logik.Medium:
     return logik.medium_aus_ipp(str(bereit[0]))
 
 
-DRUCKER = ("haupt", "zweit")
+DRUCKER = ("haupt", "zweit", "niimbot")
 
 
 def _pruefe_drucker(drucker: str) -> str:
     if drucker not in DRUCKER:
-        raise ValueError(f"drucker muss 'haupt' oder 'zweit' sein, nicht {drucker!r}.")
+        raise ValueError(f"drucker muss 'haupt', 'zweit' oder 'niimbot' sein, nicht {drucker!r}.")
     return drucker
+
+
+def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
+    breite, laenge, zweifarbig = niimbot.format_der_rolle(rolle)
+    if breite != 50:
+        raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: bisher ist nur 50 mm am Gerät geprüft.")
+    nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - 2 * niimbot.RAND_LAENGS_PX)
+    farbe = "Rot/Schwarz" if zweifarbig else "Schwarz"
+    return logik.Medium(logik._px_zu_mm(niimbot.KOPF_PX), nutz_laenge, f"niimbot:{rolle.barcode}",
+                        zweifarbig=zweifarbig,
+                        beschreibung=f"Niimbot {breite:g} × {laenge:g} mm, {farbe} ({rolle.text()})")
 
 
 def _zweit_url() -> str:
@@ -131,6 +147,9 @@ def _http_post(url: str, daten: bytes, token: str) -> dict:
 def _medium_fuer(drucker: str) -> logik.Medium:
     if _pruefe_drucker(drucker) == "zweit":
         return logik.medium_aus_brother_ql(str(_zweit_status().get("medium", "")))
+    if drucker == "niimbot":
+        with niimbot.Verbindung() as v:
+            return _niimbot_medium(v.rolle())
     return _medium()
 
 
@@ -138,9 +157,12 @@ _zaehler = 0
 
 
 def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
-              drucker: str = "haupt") -> tuple[logik.Medium, logik.Layout, Path]:
+              drucker: str = "haupt", rote_zeilen: list[int] | None = None,
+              rahmen_rot: bool = False) -> tuple[logik.Medium, logik.Layout, Path]:
     medium = _medium_fuer(drucker)
-    if drucker == "zweit" and not medium.endlos:
+    if drucker == "niimbot":
+        quer, laenge_mm = True, medium.laenge_mm   # Text über die Rollenbreite, wie die Etiketten aufgeklebt werden
+    elif drucker == "zweit" and not medium.endlos:
         laenge_mm = medium.laenge_mm
         # Querformat-Etiketten (62 x 29, 52 x 29 …): Text laeuft ueber die Rollenbreite (Bild 696 x 271).
         # Hochformat (29 x 90, 38 x 90 …): Text laeuft laengs wie auf der Rolle.
@@ -150,7 +172,14 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     _zaehler += 1
     ziel = AUSGABE / f"etikett-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}-{_zaehler}.png"
     lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
-                        rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"))
+                        rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
+                        rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)
+    if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. 1 mm Rand oben/unten = genau das Druckbild
+        voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + 2 * niimbot.RAND_LAENGS_PX)
+        with Image.open(ziel) as etikett:
+            bild = niimbot.druckbild(etikett, voll)
+        bild.save(ziel)
+        bild.save(logik.druckdatei(ziel))
     return medium, lay, ziel
 
 
@@ -173,6 +202,11 @@ def drucker_liste() -> str:
                 rolle = f"nicht lesbar: {e}"
         name = d["name"] + (" (Standard)" if d["standard"] else "")
         zeilen.append(f"| {name} | {d['status']} | {rolle} |")
+    if niimbot.port_finden():
+        try:
+            zeilen.append(f"| Niimbot per USB (drucker='niimbot') | bereit | {_medium_fuer('niimbot').text()} |")
+        except Exception as e:
+            zeilen.append(f"| Niimbot per USB (drucker='niimbot') | Rolle nicht lesbar | {e} |")
     if os.environ.get("DRUCKER_ETIKETT2_URL"):
         try:
             st = _zweit_status()
@@ -187,8 +221,8 @@ def drucker_liste() -> str:
 def etikett_rolle(drucker: str = "haupt") -> str:
     """Liest vom Etikettendrucker, welche Rolle gerade eingelegt ist (Breite, endlos oder vorgestanzt).
 
-    drucker: 'haupt' (CUPS) oder 'zweit' (HTTP-Dienst, z. B. QL-570). Beim zweiten sind die Maße der
-    druckbare Bereich (62 × 29 mm Etikett → 58,9 × 22,9 mm bedruckbar)."""
+    drucker: 'haupt' (CUPS), 'zweit' (HTTP-Dienst, z. B. QL-570) oder 'niimbot' (USB, Rolle per RFID).
+    Beim zweiten sind die Maße der druckbare Bereich (62 × 29 mm Etikett → 58,9 × 22,9 mm bedruckbar)."""
     m = _medium_fuer(drucker)
     return f"{m.text()} (Drucker meldet: {m.roh})"
 
@@ -196,7 +230,8 @@ def etikett_rolle(drucker: str = "haupt") -> str:
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: float | None = None,
                      quer: bool = False, qr: str = "",
-                     rahmen: bool = False, drucker: str = "haupt") -> str:
+                     rahmen: bool = False, drucker: str = "haupt",
+                     rote_zeilen: list[int] | None = None, rahmen_rot: bool = False) -> str:
     """Rendert ein Etikett passend zur eingelegten Rolle als PNG, OHNE zu drucken.
 
     zeilen: 1–6 Textzeilen. {datum} = heute.
@@ -206,22 +241,35 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
     quer: Text quer zur Rolle, für kurze Etiketten, die quer aufgeklebt werden. laenge_mm ist dann
       die Etikett-Höhe (z. B. 25 → 25 × 38 mm auf der 38-mm-Rolle), kein Abschneiden nötig.
     qr: optionaler Inhalt für einen QR-Code links (z. B. eine URL).
-    drucker: 'haupt' (Standard) oder 'zweit' (zweiter Drucker über HTTP; Querformat-Etiketten quer, Hochformat längs).
+    drucker: 'haupt' (Standard), 'zweit' (zweiter Drucker über HTTP; Querformat-Etiketten quer, Hochformat längs)
+      oder 'niimbot' (USB; Text immer quer über die Rollenbreite, 1 mm Rand oben/unten).
+    rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
+      Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
     """
-    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker))
+    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot))
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
                     laenge_mm: float | None = None, quer: bool = False, qr: str = "",
-                    rahmen: bool = False, drucker: str = "haupt") -> str:
+                    rahmen: bool = False, drucker: str = "haupt",
+                    rote_zeilen: list[int] | None = None, rahmen_rot: bool = False) -> str:
     """Druckt ein Etikett auf dem Etikettendrucker – nur auf ausdrücklichen Auftrag, vorher etikett_vorschau.
 
     Gleiche Parameter wie etikett_vorschau, dazu kopien (1–20). Die Rolle wird vor dem Druck gelesen.
     """
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
-    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker)
+    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot)
+    if drucker == "niimbot":
+        with niimbot.Verbindung() as v:
+            rolle = v.rolle()   # vor dem Druck erneut lesen: Rolle seit der Vorschau gewechselt?
+            if f"niimbot:{rolle.barcode}" != medium.roh:
+                raise RuntimeError(f"Rolle gewechselt ({rolle.text()}), Etikett war für {medium.text()} gebaut.")
+            with Image.open(logik.druckdatei(ziel)) as bild:
+                for _ in range(kopien):
+                    v.drucken(bild, rolle, zweifarbig=medium.zweifarbig)
+        return f"Gedruckt auf dem Niimbot: {kopien}×\n" + _beschreibung(medium, lay, ziel)
     if drucker == "zweit":
         # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei Abweichung ab (409).
         url = f"{_zweit_url()}/print?{urllib.parse.urlencode({'label': medium.roh, 'kopien': kopien})}"

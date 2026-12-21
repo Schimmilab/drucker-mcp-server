@@ -25,7 +25,7 @@ Die Schriftgröße wählt man über `groesse`: `klein` (~4 mm), `mittel` (~7 mm,
 
 Die Server-Anweisung verlangt: Drucken nur auf ausdrücklichen Auftrag, bei Etiketten zuerst die Vorschau.
 
-Die drei Etiketten-Werkzeuge haben den Parameter `drucker`: `haupt` (Standard, CUPS-Queue) oder `zweit` (zweiter Etikettendrucker über HTTP, siehe unten).
+Die drei Etiketten-Werkzeuge haben den Parameter `drucker`: `haupt` (Standard, CUPS-Queue) `zweit` (zweiter Etikettendrucker über HTTP, siehe unten) oder `niimbot` (Niimbot per USB, Rot/Schwarz möglich, siehe unten).
 
 ## Voraussetzungen
 
@@ -56,6 +56,8 @@ Die Queue-Namen zeigt `lpstat -p`.
 | `DRUCKER_CHROME` | Pfad zu Chrome/Chromium |
 | `DRUCKER_ETIKETT2_URL` | Basis-URL eines zweiten Etikettendruckers als HTTP-Dienst (optional) |
 | `DRUCKER_ETIKETT2_TOKEN` | Token für dessen `POST /print` — oder `DRUCKER_ETIKETT2_KEYCHAIN` = Name des macOS-Keychain-Eintrags |
+| `DRUCKER_NIIMBOT_PORT` | serieller Port des Niimbot (optional; sonst automatisch über USB-VID `0x3513`) |
+| `DRUCKER_NIIMBOT_ROLLEN` | weitere Niimbot-Rollen als JSON, z. B. `{"12345678": "50x30"}` oder `"50x30 rot"` |
 
 ## Zweiter Etikettendrucker über HTTP (ab 0.2.0)
 
@@ -69,6 +71,17 @@ Für einen Brother QL, der per USB an einem anderen Rechner hängt (z. B. ein QL
 Ein lauffähiges Beispiel (Docker, CUPS-Freigabe + Dienst, am QL-570 erprobt) liegt unter [`beispiele/brother-ql-dienst`](beispiele/brother-ql-dienst/).
 
 Der MCP-Server rendert das Etikett genau in der Punktzahl, die brother_ql für das Label erwartet (z. B. 62 × 29 → 696 × 271). Unterstützt sind alle 28 brother_ql-Formate: endlos 12–103 mm, vorgestanzt 17 × 54 bis 104 × 164, rund Ø 12/24/58. Querformat-Etiketten werden quer beschriftet, Hochformat längs. Die Rolle wird vor jedem Druck gelesen, vom MCP-Server und noch einmal vom Dienst.
+
+## Niimbot per USB (ab 0.3.0)
+
+Niimbot-Drucker (am **B2 Pro** erprobt) sprechen über das USB-Kabel dasselbe serielle Protokoll wie über Bluetooth. Der Server druckt damit direkt, ohne App und ohne Konto (Protokoll nach [niimprint](https://github.com/AndBondStyle/niimprint) und [niimbluelib](https://github.com/MultiMote/niimbluelib)).
+
+- **Rolle per RFID:** Jede Niimbot-Rolle hat ein RFID-Tag mit Artikelnummer, Zähler und **Etikettenart** (Lücke, Schwarzmarke …). Die Etikettenart wird vor jedem Druck gelesen und an den Drucker gegeben; mit der falschen schiebt er mehrere Etiketten durch.
+- **Größe:** steht nicht im Tag. Bekannte Artikelnummern sind eingebaut (50 × 30 weiß, 50 × 30 Rot/Schwarz), weitere über `DRUCKER_NIIMBOT_ROLLEN`. Unbekannte Rolle → Abbruch mit der Artikelnummer in der Meldung.
+- **Rot/Schwarz:** auf Rot/Schwarz-Rollen `rote_zeilen=[2]` (Zeilennummern ab 1) und `rahmen_rot=True`. Auf einer einfarbigen Rolle wird Rot abgelehnt.
+- **Layout:** Text quer über die 50 mm, Druckbreite 560 Punkte bei 300 dpi, je 1 mm Rand oben und unten (der Drucker erreicht die Etikettkante nicht ganz). Die Vorschau zeigt genau das Druckbild.
+- Vor dem Druck wird die Rolle erneut gelesen; wurde sie seit der Vorschau gewechselt, wird nicht gedruckt.
+- ⚠️ Der Zähler im Tag zählt Druckaufträge, nicht Etiketten.
 
 ## Warum IPP und nicht der Brother-Rasterstatus
 

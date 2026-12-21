@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- **Niimbot per USB** (`drucker='niimbot'`, am B2 Pro erprobt): direkt über das serielle Protokoll, ohne App und Konto. Rolle über ihr RFID-Tag (Artikelnummer, Etikettenart, Zähler); Etikettenart geht vor jedem Druck an den Drucker. Rot/Schwarz-Rollen: `rote_zeilen`, `rahmen_rot`. 1 mm Rand oben/unten. Rolle wird vor dem Druck erneut gelesen. Neue Abhängigkeit `pyserial`. Tests `test_niimbot.py` (20) mit echten Bytefolgen vom Gerät; 4 Sabotagen je rot.
+
 - **Beispiel `beispiele/brother-ql-dienst`**: Brother QL per USB als zweiter Etikettendrucker — CUPS-Freigabe (ptouch) + HTTP-Dienst in einem Container, am QL-570 erprobt. Im nächsten Release hervorheben.
 
 ## 0.2.1 (2026-12-06)

@@ -35,12 +35,16 @@ class Medium:
     breite_mm: float
     laenge_mm: float | None  # None = Endlosrolle, Laenge frei
     roh: str
+    zweifarbig: bool = False  # Rot/Schwarz-Rolle (Niimbot)
+    beschreibung: str = ""    # eigener Klartext, z. B. fuer Niimbot-Rollen
 
     @property
     def endlos(self) -> bool:
         return self.laenge_mm is None
 
     def text(self) -> str:
+        if self.beschreibung:
+            return self.beschreibung
         if self.roh in BROTHER_QL_LABELS:  # brother_ql: Nennmass zeigen, gerechnet wird mit dem druckbaren Bereich
             _, _, nenn, art = BROTHER_QL_LABELS[self.roh]
             bed = f"{self.breite_mm:.1f} mm breit" if self.endlos else f"{self.breite_mm:.1f} × {self.laenge_mm:.1f} mm"
@@ -213,15 +217,36 @@ def layout_quer(zeilen: list[str], medium: Medium, laenge_mm: float, qr: bool = 
             return Layout(breite, hoehe, g, float(laenge_mm), qr_px, True)
     raise ValueError("Text passt quer nicht aufs Etikett. Weniger Text, ohne QR oder größere laenge_mm.")
 
+ROT = (255, 0, 0)
+
+
+def pruefe_rot(zeilen: list[str], medium: Medium, rote_zeilen: list[int] | None, rahmen_rot: bool) -> set[int]:
+    """Rote Zeilen (1-basiert, Zaehlung ueber die nicht-leeren Zeilen) -> 0-basierte Menge; nur auf Rot/Schwarz-Rollen."""
+    rote = list(rote_zeilen or [])
+    if not rote and not rahmen_rot:
+        return set()
+    if not medium.zweifarbig:
+        raise ValueError(f"Rot geht nur auf einer Rot/Schwarz-Rolle; eingelegt ist {medium.text()}.")
+    n = len([z for z in zeilen if z.strip()])
+    falsch = [z for z in rote if not 1 <= z <= n]
+    if falsch:
+        raise ValueError(f"rote_zeilen {falsch} gibt es nicht (Zeilen 1–{n}).")
+    return {z - 1 for z in rote}
+
+
 def rendern(zeilen: list[str], medium: Medium, ziel: Path, laenge_mm: float | None = None,
             qr_text: str | None = None, rahmen: bool = False,
-            schrift: str | None = None, groesse: str = "mittel", quer: bool = False) -> Layout:
-    """Etikett als 1-Bit-PNG: ziel quer zum Ansehen, druckdatei(ziel) hochkant (Breite = Rolle) fuer CUPS."""
+            schrift: str | None = None, groesse: str = "mittel", quer: bool = False,
+            rote_zeilen: list[int] | None = None, rahmen_rot: bool = False) -> Layout:
+    """Etikett als 1-Bit-PNG (mit Rot: RGB): ziel quer zum Ansehen, druckdatei(ziel) hochkant (Breite = Rolle) fuer CUPS."""
+    rot = pruefe_rot(zeilen, medium, rote_zeilen, rahmen_rot)
     zeilen = [ersetze_platzhalter(z) for z in zeilen if z.strip()]
     if quer:
         if laenge_mm is None:
             raise ValueError("quer braucht laenge_mm (Etikett-Höhe, z. B. 25).")
-        return _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, groesse)
+        return _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, groesse, rot, rahmen_rot)
+    if rot or rahmen_rot:
+        raise ValueError("Rot gibt es nur bei Etiketten mit Text quer (Niimbot).")
     lay = layout(zeilen, medium, laenge_mm, qr=bool(qr_text), schrift=schrift, groesse=groesse)
     f = _schrift(lay.schriftgroesse, schrift)
     quer = Image.new("1", (lay.laenge_px, lay.breite_px), 1)
@@ -251,26 +276,33 @@ def rendern(zeilen: list[str], medium: Medium, ziel: Path, laenge_mm: float | No
     return lay
 
 
-def _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, groesse) -> Layout:
+def _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, groesse,
+                  rot: set[int] = frozenset(), rahmen_rot: bool = False) -> Layout:
     lay = layout_quer(zeilen, medium, laenge_mm, qr=bool(qr_text), schrift=schrift, groesse=groesse)
     f = _schrift(lay.schriftgroesse, schrift)
-    bild = Image.new("1", (lay.breite_px, lay.laenge_px), 1)  # Breite = Rolle, schon druckfertig
+    farbig = bool(rot) or rahmen_rot
+    if farbig:  # RGB ohne Kantenglaettung: jedes Pixel ist eindeutig weiss, schwarz oder rot
+        bild = Image.new("RGB", (lay.breite_px, lay.laenge_px), (255, 255, 255))
+    else:
+        bild = Image.new("1", (lay.breite_px, lay.laenge_px), 1)  # Breite = Rolle, schon druckfertig
     d = ImageDraw.Draw(bild)
+    d.fontmode = "1"
+    schwarz = (0, 0, 0) if farbig else 0
     x0 = RAND_PX
     if qr_text:
         import qrcode
         q = qrcode.make(qr_text, border=1).convert("1").resize((lay.qr_px, lay.qr_px), Image.NEAREST)
-        bild.paste(q, (RAND_PX, (lay.laenge_px - lay.qr_px) // 2))
+        bild.paste(q.convert(bild.mode), (RAND_PX, (lay.laenge_px - lay.qr_px) // 2))
         x0 = RAND_PX + lay.qr_px + RAND_PX
     g = lay.schriftgroesse
     block_h = g * len(zeilen) + g * ZEILENABSTAND * (len(zeilen) - 1)
     y = (lay.laenge_px - block_h) / 2
     mitte_x = x0 + (lay.breite_px - RAND_PX - x0) / 2
-    for z in zeilen:
-        d.text((mitte_x, y + g / 2), z, font=f, fill=0, anchor="mm")
+    for i, z in enumerate(zeilen):
+        d.text((mitte_x, y + g / 2), z, font=f, fill=ROT if i in rot else schwarz, anchor="mm")
         y += g * (1 + ZEILENABSTAND)
-    if rahmen:
-        d.rectangle((3, 3, lay.breite_px - 4, lay.laenge_px - 4), outline=0, width=4)
+    if rahmen or rahmen_rot:
+        d.rectangle((3, 3, lay.breite_px - 4, lay.laenge_px - 4), outline=ROT if rahmen_rot else schwarz, width=4)
     ziel.parent.mkdir(parents=True, exist_ok=True)
     bild.save(ziel)
     bild.save(druckdatei(ziel))

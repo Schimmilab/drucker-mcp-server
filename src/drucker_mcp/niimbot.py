@@ -1,0 +1,275 @@
+"""Niimbot-Etikettendrucker (B2 Pro, B1 …) direkt über USB-Seriell, ohne App und ohne Konto.
+
+Protokoll (aus niimprint und niimbluelib, am B2 Pro per USB geprüft 21.12.2026):
+  Paket   55 55 | cmd | len | daten | xor(cmd, len, daten) | AA AA
+  Antwort meist auf cmd + 1, bei Dichte (0x21) und Labeltyp (0x23) auf cmd + 0x10.
+
+Die Rolle meldet sich über ihr RFID-Tag mit Artikelnummer (Barcode), Seriennummer, Zähler und
+Etikettenart (1 = Lücke, 2 = Schwarzmarke …). Die Etikettengröße steht NICHT im Tag; sie kommt
+aus ROLLEN (bekannte Artikelnummern) bzw. DRUCKER_NIIMBOT_ROLLEN.
+
+Getrennt in reine Funktionen (testbar ohne Gerät) und die Klasse Verbindung (Gerätezugriff).
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import struct
+import time
+from dataclasses import dataclass
+
+from PIL import Image
+
+USB_VID = 0x3513      # Niimbot
+DPI = 300             # B2 Pro
+KOPF_PX = 560         # Druckbreite quer zur Rolle bei 50 mm Rollenbreite (am B2 Pro geprüft)
+RAND_LAENGS_PX = 12   # je 1 mm oben/unten frei: der Drucker erreicht die Etikettkante nicht ganz (21.12.2026)
+
+ETIKETTENART = {1: "Lücke", 2: "Schwarzmarke", 3: "endlos", 4: "perforiert", 5: "transparent"}
+
+# Artikelnummer (Barcode im RFID-Tag) -> (Breite mm, Länge mm, zweifarbig).
+# Am B2 Pro gelesen und gedruckt am 21.12.2026. Weitere über DRUCKER_NIIMBOT_ROLLEN,
+# z. B. {"12345678": "50x30"} oder {"12345678": "50x30 rot"}.
+ROLLEN: dict[str, tuple[float, float, bool]] = {
+    "10262260": (50, 30, False),   # weiß, Etiketten mit Lücke, runde Ecken
+    "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
+}
+
+
+# ── Pakete ────────────────────────────────────────────────────────────────────
+
+def paket(cmd: int, daten: bytes = b"") -> bytes:
+    if len(daten) > 255:
+        raise ValueError("Niimbot-Paket zu lang")
+    x = cmd ^ len(daten)
+    for b in daten:
+        x ^= b
+    return b"\x55\x55" + bytes([cmd, len(daten)]) + daten + bytes([x]) + b"\xaa\xaa"
+
+
+def pakete_lesen(puffer: bytearray) -> list[tuple[int, bytes]]:
+    """Nimmt vollständige Pakete aus dem Puffer (verändert ihn) und prüft die Prüfsumme."""
+    aus = []
+    while True:
+        start = puffer.find(b"\x55\x55")
+        if start < 0:
+            puffer.clear()
+            return aus
+        del puffer[:start]
+        if len(puffer) < 4 or len(puffer) < puffer[3] + 7:
+            return aus
+        n = puffer[3]
+        cmd, daten, pruef, ende = puffer[2], bytes(puffer[4:4 + n]), puffer[4 + n], puffer[5 + n:7 + n]
+        x = cmd ^ n
+        for b in daten:
+            x ^= b
+        if x == pruef and ende == b"\xaa\xaa":
+            aus.append((cmd, daten))
+            del puffer[:n + 7]
+        else:
+            del puffer[:2]   # kaputtes Paket: hinter dem Kopf weitersuchen
+
+
+# ── Rolle ─────────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Rolle:
+    barcode: str
+    serie: str
+    gesamt: int
+    verbraucht: int   # zählt Druckaufträge, nicht Etiketten (21.12.2026)
+    art: int          # Etikettenart, geht 1:1 in den Labeltyp-Befehl
+
+    def text(self) -> str:
+        return (f"Artikel {self.barcode}, {ETIKETTENART.get(self.art, f'Art {self.art}')}, "
+                f"Zähler {self.verbraucht}/{self.gesamt}")
+
+
+def rolle_aus_rfid(daten: bytes) -> Rolle:
+    """RFID-Antwort (cmd 0x1B) -> Rolle. Aufbau: 8 Byte UID, Barcode (Länge + Text),
+    Serie (Länge + Text), gesamt (2), verbraucht (2), Etikettenart (1), Rest."""
+    if not daten or daten[0] == 0:
+        raise ValueError("Keine Rolle erkannt (RFID leer). Rolle einlegen und Deckel schließen.")
+    try:
+        i = 8
+        bl = daten[i]
+        barcode = daten[i + 1:i + 1 + bl].decode("ascii")
+        i += 1 + bl
+        sl = daten[i]
+        serie = daten[i + 1:i + 1 + sl].decode("ascii")
+        i += 1 + sl
+        gesamt, verbraucht, art = struct.unpack(">HHB", daten[i:i + 5])
+    except (IndexError, struct.error, UnicodeDecodeError) as e:
+        raise ValueError(f"RFID der Rolle nicht lesbar: {daten.hex(' ')}") from e
+    if not barcode.isdigit() or art == 0:
+        raise ValueError(f"RFID der Rolle unplausibel: {daten.hex(' ')}")
+    return Rolle(barcode, serie, gesamt, verbraucht, art)
+
+
+def rollen_tabelle() -> dict[str, tuple[float, float, bool]]:
+    tab = dict(ROLLEN)
+    roh = os.environ.get("DRUCKER_NIIMBOT_ROLLEN", "").strip()
+    if roh:
+        for code, wert in json.loads(roh).items():
+            teile = str(wert).lower().split()
+            b, _, l = teile[0].partition("x")
+            tab[str(code)] = (float(b), float(l), "rot" in teile[1:])
+    return tab
+
+
+def format_der_rolle(rolle: Rolle) -> tuple[float, float, bool]:
+    tab = rollen_tabelle()
+    if rolle.barcode not in tab:
+        raise ValueError(f"Rolle {rolle.barcode} ist unbekannt: Größe steht nicht im RFID-Tag. "
+                         f"In DRUCKER_NIIMBOT_ROLLEN eintragen, z. B. {{\"{rolle.barcode}\": \"50x30\"}} "
+                         "(mit \" rot\" für Rot/Schwarz-Rollen).")
+    return tab[rolle.barcode]
+
+
+# ── Bild -> Zeilenpakete ──────────────────────────────────────────────────────
+
+ROT, SCHWARZ = "R", "K"
+
+
+def _farbe(p: tuple[int, int, int]) -> str | None:
+    r, g, b = p[:3]
+    if r > 160 and g < 100 and b < 100:
+        return ROT
+    if r + g + b < 300:
+        return SCHWARZ
+    return None
+
+
+def zeilen_bits(bild: Image.Image) -> list[tuple[bytes, bytes]]:
+    """Je Bildzeile (schwarz, rot) als Bitfelder, MSB = linkes Pixel."""
+    rgb = bild.convert("RGB")
+    w, h = rgb.size
+    if w % 8:
+        raise ValueError("Bildbreite muss durch 8 teilbar sein")
+    px = rgb.load()
+    aus = []
+    for y in range(h):
+        k, r = bytearray(w // 8), bytearray(w // 8)
+        for x in range(w):
+            f = _farbe(px[x, y])
+            if f == SCHWARZ:
+                k[x // 8] |= 0x80 >> (x % 8)
+            elif f == ROT:
+                r[x // 8] |= 0x80 >> (x % 8)
+        aus.append((bytes(k), bytes(r)))
+    return aus
+
+
+def zeile_einfarbig(y: int, k: bytes) -> tuple[int, bytes]:
+    """0x85: Zeile y + 3 Zählbytes (0) + Wiederholung 1 + Bits, auch für leere Zeilen
+    (so am B2 Pro gedruckt 21.12.2026)."""
+    return 0x85, struct.pack(">H", y) + b"\x00\x00\x00\x01" + k
+
+
+def zeile_zweifarbig(y: int, k: bytes, r: bytes) -> bytes:
+    """0x8A-Nutzdaten (niimbluelib PrintBitmapRowDoubleColor)."""
+    pos = struct.pack(">H", y)
+    if any(k) and any(r):
+        maske = bytes(a | b for a, b in zip(k, r))
+        farbe = bytes(b for a, b in zip(maske, r) if a)   # je gesetztem Maskenbyte: welche Bits rot
+        return b"\x03" + pos + b"\x01" + maske + farbe
+    if any(k) or any(r):
+        return bytes([2 if any(k) else 1, 0x85]) + pos + b"\x01" + (k if any(k) else r)
+    return b"\x00\x84" + pos + b"\x01"
+
+
+def druckbild(etikett: Image.Image, laenge_mm: float) -> Image.Image:
+    """Etikett (Breite = Kopf) mittig auf die volle Etikettlänge setzen, 1 mm Rand oben/unten."""
+    voll = round(laenge_mm / 25.4 * DPI)
+    if etikett.width != KOPF_PX or etikett.height > voll - 2 * RAND_LAENGS_PX:
+        raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - 2 * RAND_LAENGS_PX} px")
+    bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
+    bild.paste(etikett.convert("RGB"), (0, RAND_LAENGS_PX))
+    return bild
+
+
+def hat_rot(bild: Image.Image) -> bool:
+    return any(any(r) for _, r in zeilen_bits(bild))
+
+
+# ── Gerät ─────────────────────────────────────────────────────────────────────
+
+def port_finden() -> str | None:
+    if os.environ.get("DRUCKER_NIIMBOT_PORT"):
+        return os.environ["DRUCKER_NIIMBOT_PORT"]
+    try:
+        from serial.tools import list_ports
+        for p in list_ports.comports():
+            if p.vid == USB_VID:
+                return p.device
+    except Exception:
+        pass
+    treffer = sorted(glob.glob("/dev/cu.usbmodem*"))
+    return treffer[0] if len(treffer) == 1 else None
+
+
+class Verbindung:
+    def __init__(self, port: str | None = None):
+        import serial
+        self.port = port or port_finden()
+        if not self.port:
+            raise RuntimeError("Kein Niimbot per USB gefunden (VID 0x3513). Kabel und Drucker prüfen "
+                               "oder DRUCKER_NIIMBOT_PORT setzen.")
+        self._s = serial.Serial(self.port, 115200, timeout=0.2)
+        self._puffer = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._s.close()
+
+    def _empfang(self, warte: float = 1.0) -> list[tuple[int, bytes]]:
+        ende = time.time() + warte
+        while time.time() < ende:
+            self._puffer.extend(self._s.read(256))
+            aus = pakete_lesen(self._puffer)
+            if aus:
+                return aus
+        return []
+
+    def frage(self, cmd: int, daten: bytes, erwartet: int, warte: float = 1.0) -> bytes:
+        self._s.reset_input_buffer()
+        self._puffer.clear()
+        self._s.write(paket(cmd, daten))
+        ende = time.time() + warte
+        while time.time() < ende:
+            for c, d in self._empfang(max(0.05, ende - time.time())):
+                if c == erwartet:
+                    return d
+        raise RuntimeError(f"Niimbot antwortet nicht auf Befehl 0x{cmd:02X}")
+
+    def rolle(self) -> Rolle:
+        return rolle_aus_rfid(self.frage(0x1A, b"\x01", 0x1B))
+
+    def drucken(self, bild: Image.Image, rolle: Rolle, zweifarbig: bool, dichte: int = 3) -> None:
+        if not 1 <= dichte <= 5:
+            raise ValueError("dichte 1–5")
+        w, h = bild.size
+        self.frage(0x21, bytes([dichte]), 0x31)
+        self.frage(0x23, bytes([rolle.art]), 0x33)
+        self.frage(0x01, b"\x00\x01\x00\x00\x00\x00" + (b"\x01" if zweifarbig else b"\x00"), 0x02)
+        self.frage(0x03, b"\x01", 0x04)
+        self.frage(0x13, struct.pack(">HHH", h, w, 1), 0x14)
+        for y, (k, r) in enumerate(zeilen_bits(bild)):
+            if zweifarbig:
+                self._s.write(paket(0x8A, zeile_zweifarbig(y, k, r)))
+            else:
+                cmd, daten = zeile_einfarbig(y, k)
+                self._s.write(paket(cmd, daten))
+            time.sleep(0.004)
+        self.frage(0xE3, b"\x01", 0xE4, warte=5)   # vorher kommen Fortschrittsmeldungen 0xD3
+        for _ in range(60):
+            st = self.frage(0xA3, b"\x01", 0xB3)
+            if st[:2] == b"\x00\x01":
+                break
+            time.sleep(0.3)
+        else:
+            raise RuntimeError("Niimbot meldet die Seite nicht als fertig")
+        self.frage(0xF3, b"\x01", 0xF4)
