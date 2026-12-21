@@ -36,7 +36,7 @@ ETIKETTENART = {1: "Lücke", 2: "Schwarzmarke", 3: "endlos", 4: "perforiert", 5:
 ROLLEN: dict[str, tuple[float, float, bool]] = {
     "10262260": (50, 30, False),   # weiß, Etiketten mit Lücke, runde Ecken
     "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
-    "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz (laut Packung), Lücke — 21.12.2026
+    "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz, Lücke — am Gerät 21.12.2026: Rot ok, Kreis mittig
 }
 # Runde Rollen: bedruckt wird ein Kreis mit KREIS_RAND_MM Abstand zum Etikettrand, Text im Quadrat darin.
 # Weitere über DRUCKER_NIIMBOT_ROLLEN mit " rund", z. B. {"12345678": "40x40 rot rund"}.
@@ -205,7 +205,7 @@ def druckbild(etikett: Image.Image, laenge_mm: float, kreis: int | None = None,
     """Etikett (Breite = Kopf) auf die volle Etikettlänge setzen: 1 mm Rand oben, 2 mm unten.
 
     Runde Rolle (kreis = Durchmesser in px): Inhalt mittig auf Kopf und Etikett, optional Kreisrahmen.
-    Annahme: die schmale Rolle läuft mittig unter dem Kopf (am Gerät zu prüfen)."""
+    Die schmale Rolle läuft mittig unter dem Kopf (Ø 34 mm am B2 Pro bestätigt, 21.12.2026)."""
     voll = round(laenge_mm / 25.4 * DPI)
     if kreis is not None:
         if etikett.width > KOPF_PX or etikett.height > voll or kreis > min(KOPF_PX, voll):
