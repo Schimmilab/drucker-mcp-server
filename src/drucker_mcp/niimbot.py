@@ -19,7 +19,7 @@ import struct
 import time
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 USB_VID = 0x3513      # Niimbot
 DPI = 300             # B2 Pro
@@ -36,7 +36,12 @@ ETIKETTENART = {1: "Lücke", 2: "Schwarzmarke", 3: "endlos", 4: "perforiert", 5:
 ROLLEN: dict[str, tuple[float, float, bool]] = {
     "10262260": (50, 30, False),   # weiß, Etiketten mit Lücke, runde Ecken
     "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
+    "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz (laut Packung), Lücke — 21.12.2026
 }
+# Runde Rollen: bedruckt wird ein Kreis mit KREIS_RAND_MM Abstand zum Etikettrand, Text im Quadrat darin.
+# Weitere über DRUCKER_NIIMBOT_ROLLEN mit " rund", z. B. {"12345678": "40x40 rot rund"}.
+RUND: set[str] = {"6978642801061"}
+KREIS_RAND_MM = 2.0
 
 
 # ── Pakete ────────────────────────────────────────────────────────────────────
@@ -120,6 +125,20 @@ def rollen_tabelle() -> dict[str, tuple[float, float, bool]]:
     return tab
 
 
+def ist_rund(barcode: str) -> bool:
+    roh = os.environ.get("DRUCKER_NIIMBOT_ROLLEN", "").strip()
+    if roh:
+        wert = json.loads(roh).get(barcode)
+        if wert is not None:
+            return "rund" in str(wert).lower().split()[1:]
+    return barcode in RUND
+
+
+def kreis_px(breite_mm: float) -> int:
+    """Durchmesser des bedruckbaren Kreises einer runden Rolle in px."""
+    return round((breite_mm - 2 * KREIS_RAND_MM) / 25.4 * DPI)
+
+
 def format_der_rolle(rolle: Rolle) -> tuple[float, float, bool]:
     tab = rollen_tabelle()
     if rolle.barcode not in tab:
@@ -181,9 +200,22 @@ def zeile_zweifarbig(y: int, k: bytes, r: bytes) -> bytes:
     return b"\x00\x84" + pos + b"\x01"
 
 
-def druckbild(etikett: Image.Image, laenge_mm: float) -> Image.Image:
-    """Etikett (Breite = Kopf) auf die volle Etikettlänge setzen: 1 mm Rand oben, 2 mm unten."""
+def druckbild(etikett: Image.Image, laenge_mm: float, kreis: int | None = None,
+              kreis_farbe: tuple[int, int, int] | None = None) -> Image.Image:
+    """Etikett (Breite = Kopf) auf die volle Etikettlänge setzen: 1 mm Rand oben, 2 mm unten.
+
+    Runde Rolle (kreis = Durchmesser in px): Inhalt mittig auf Kopf und Etikett, optional Kreisrahmen.
+    Annahme: die schmale Rolle läuft mittig unter dem Kopf (am Gerät zu prüfen)."""
     voll = round(laenge_mm / 25.4 * DPI)
+    if kreis is not None:
+        if etikett.width > KOPF_PX or etikett.height > voll or kreis > min(KOPF_PX, voll):
+            raise ValueError(f"Etikett {etikett.size} / Kreis {kreis} passt nicht in {KOPF_PX} × {voll} px")
+        bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
+        bild.paste(etikett.convert("RGB"), ((KOPF_PX - etikett.width) // 2, (voll - etikett.height) // 2))
+        if kreis_farbe:
+            x0, y0 = (KOPF_PX - kreis) // 2, (voll - kreis) // 2
+            ImageDraw.Draw(bild).ellipse((x0, y0, x0 + kreis - 1, y0 + kreis - 1), outline=kreis_farbe, width=6)
+        return bild
     if etikett.width != KOPF_PX or etikett.height > voll - RAND_LAENGS_PX:
         raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - RAND_LAENGS_PX} px")
     bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))

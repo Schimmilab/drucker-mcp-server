@@ -97,10 +97,16 @@ def _pruefe_drucker(drucker: str) -> str:
 
 def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
     breite, laenge, zweifarbig = niimbot.format_der_rolle(rolle)
+    farbe = "Rot/Schwarz" if zweifarbig else "Schwarz"
+    if niimbot.ist_rund(rolle.barcode):
+        # Text im Quadrat, das in den bedruckbaren Kreis passt (Kreis = Ø − 2 × 2 mm)
+        seite = logik._px_zu_mm(int(niimbot.kreis_px(breite) / 2 ** 0.5))
+        return logik.Medium(seite, seite, f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
+                            beschreibung=f"Niimbot rund Ø {breite:g} mm, {farbe} (bedruckt Ø "
+                                         f"{breite - 2 * niimbot.KREIS_RAND_MM:g} mm; {rolle.text()})")
     if breite != 50:
         raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: bisher ist nur 50 mm am Gerät geprüft.")
     nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX)
-    farbe = "Rot/Schwarz" if zweifarbig else "Schwarz"
     return logik.Medium(logik._px_zu_mm(niimbot.KOPF_PX), nutz_laenge, f"niimbot:{rolle.barcode}",
                         zweifarbig=zweifarbig,
                         beschreibung=f"Niimbot {breite:g} × {laenge:g} mm, {farbe} ({rolle.text()})")
@@ -189,6 +195,19 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     global _zaehler
     _zaehler += 1
     ziel = AUSGABE / f"etikett-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}-{_zaehler}.png"
+    barcode = medium.roh.removeprefix("niimbot:") if drucker == "niimbot" else ""
+    if barcode and niimbot.ist_rund(barcode):
+        # Runde Rolle: Rahmen = Kreis, gezeichnet in druckbild; das Layout selbst bleibt rahmenlos.
+        logik.pruefe_rot(zeilen, medium, rote_zeilen, rahmen_rot)
+        lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse,
+                            quer=quer, schrift=os.environ.get("DRUCKER_SCHRIFT"), rote_zeilen=rote_zeilen)
+        breite = niimbot.format_der_rolle(niimbot.Rolle(barcode, "", 0, 0, 1))[0]
+        farbe = logik.ROT if rahmen_rot else ((0, 0, 0) if rahmen else None)
+        with Image.open(ziel) as etikett:
+            bild = niimbot.druckbild(etikett, breite, niimbot.kreis_px(breite), farbe)
+        bild.save(ziel)
+        bild.save(logik.druckdatei(ziel))
+        return medium, lay, ziel
     lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
                         rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
                         rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)

@@ -174,3 +174,42 @@ def test_netz_druck_schickt_barcode_farbe_kopien_token_und_druckbild(monkeypatch
     assert gesendet["url"] == "https://niimbot.example/print?barcode=121725091&zweifarbig=1&kopien=2"
     assert gesendet["token"] == "geheim"
     assert gesendet["bild"] == (560, 354)   # volles Druckbild inkl. Rand, nicht das Nutzfeld
+
+
+# ── Runde Rolle (Ø 34 mm) ──────────────────────────────────────────────────────
+
+RUND = niimbot.Rolle("6978642801061", "S", 246, 0, 1)
+
+
+def test_runde_rolle_text_im_quadrat_im_kreis():
+    m = server._niimbot_medium(RUND)
+    assert m.zweifarbig and "rund" in m.text()
+    assert 20 < m.breite_mm < 21.3 and m.breite_mm == m.laenge_mm   # (34 − 4) / √2 ≈ 21,2 mm
+
+
+def test_runde_rolle_kreis_mittig_mit_2mm_rand(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: RUND)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, _, ziel = server._vorschau(["Test", "{datum}"], None, None, False, "mittel", drucker="niimbot",
+                                  rote_zeilen=[2], rahmen_rot=True)
+    bild = Image.open(logik.druckdatei(ziel)).convert("RGB")
+    assert bild.size == (560, 402)                       # Kopfbreite × 34 mm
+    rot = [(x, y) for y in range(bild.height) for x in range(bild.width) if bild.getpixel((x, y)) == (255, 0, 0)]
+    xs, ys = [p[0] for p in rot], [p[1] for p in rot]
+    assert abs((min(xs) + max(xs)) / 2 - 280) <= 1       # Kreis mittig unter dem Kopf
+    assert 22 <= min(ys) <= 26 and 22 <= 401 - max(ys) <= 26   # 2 mm Rand oben und unten (≈ 24 px)
+    assert max(xs) - min(xs) == max(ys) - min(ys)        # wirklich ein Kreis
+
+
+def test_runde_rolle_ohne_rahmen_kein_kreis(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: RUND)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, _, ziel = server._vorschau(["Test"], None, None, False, "mittel", drucker="niimbot")
+    bild = Image.open(logik.druckdatei(ziel)).convert("RGB")
+    assert bild.getpixel((280, 24)) == (255, 255, 255) and bild.getpixel((280, 26)) == (255, 255, 255)
+
+
+def test_schmale_eckige_rolle_bleibt_abgelehnt(monkeypatch):
+    monkeypatch.setenv("DRUCKER_NIIMBOT_ROLLEN", '{"999": "40x30"}')
+    with pytest.raises(ValueError):
+        server._niimbot_medium(niimbot.Rolle("999", "S", 1, 0, 1))
