@@ -1,7 +1,8 @@
 # Changelog
 
-## Unveröffentlicht
+## 0.3.0 (2026-12-21)
 
+- **Niimbot rund** (Ø 34 mm, Rot/Schwarz, am B2 Pro erprobt): Kreisrahmen mit 2 mm Rand statt Rechteck, Text im Quadrat darin; die schmale Rolle läuft mittig unter dem Kopf. Weitere runde Rollen über `DRUCKER_NIIMBOT_ROLLEN` mit `" rund"`.
 - **Niimbot im Netz** (`DRUCKER_NIIMBOT_URL`): Beispiel `beispiele/niimbot-dienst` (HTTP-Dienst, gleiches `niimbot.py`); ist die URL gesetzt, gehen Rolle und Druck über den Dienst statt über USB. Unter Linux erprobt (cdc_acm, kein Treiber nötig).
 - **Niimbot per USB** (`drucker='niimbot'`, am B2 Pro erprobt): direkt über das serielle Protokoll, ohne App und Konto. Rolle über ihr RFID-Tag (Artikelnummer, Etikettenart, Zähler); Etikettenart geht vor jedem Druck an den Drucker. Rot/Schwarz-Rollen: `rote_zeilen`, `rahmen_rot`. 1 mm Rand oben, 2 mm unten (der B2 Pro druckt die letzten ~1,4 mm nicht). Rolle wird vor dem Druck erneut gelesen. Neue Abhängigkeit `pyserial`. Tests `test_niimbot.py` (20) mit echten Bytefolgen vom Gerät; 4 Sabotagen je rot.
 
