@@ -103,7 +103,7 @@ def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False, nr: int
     return {"zeilen": [z for z, _, _ in paare], "rote_zeilen": [i + 1 for i, (_, r, _) in enumerate(paare) if r],
             "groessen": [g for _, _, g in paare], "links": bool(roh.get("links")),
             "rahmen": bool(roh.get("rahmen")), "rahmen_rot": bool(roh.get("rahmen_rot")),
-            "qr": fertig(str(roh.get("qr") or "").strip())[:500], "hoehe_mm": hoehe,
+            "qr": fertig(str(roh.get("qr") or "").strip())[:500], "hoehe_mm": hoehe, "laenge_auto": bool(roh.get("laenge_auto")),
             "format": roh.get("format") if roh.get("format") in ("hoch", "quer") else "",
             "bild": bild, "bild_platz": roh.get("bild_platz") if roh.get("bild_platz") in ("links", "oben") else "auto",
             "bild_groesse": roh.get("bild_groesse") if roh.get("bild_groesse") in logik.STUFEN else "mittel"}
@@ -116,7 +116,7 @@ def format_von(e: dict) -> str:
 
 def _parameter(e: dict, medium: logik.Medium) -> dict:
     quer = medium.endlos and format_von(e) == "hoch"   # quer im Sinne von logik: Text quer zur Rolle
-    return {"zeilen": e["zeilen"], "laenge_mm": e["hoehe_mm"] if medium.endlos else None, "qr": e["qr"], "rahmen": e["rahmen"],
+    return {"zeilen": e["zeilen"], "laenge_mm": e["hoehe_mm"] if medium.endlos and not e["laenge_auto"] else None, "qr": e["qr"], "rahmen": e["rahmen"],
             "groesse": "gross", "quer": quer, "rote_zeilen": e["rote_zeilen"] or None, "rahmen_rot": e["rahmen_rot"],
             "stufen": e["groessen"], "links": e["links"], "bild": grafik.aus_text(e["bild"]) if e["bild"] else None,
             "bild_platz": e["bild_platz"], "bild_groesse": e["bild_groesse"]}
@@ -137,7 +137,7 @@ def _bild(drucker: str, e: dict, medium: logik.Medium) -> dict:
         finally:
             server.AUSGABE = alt
     masse = f"{medium.breite_mm:g} × {lay.laenge_mm:g} mm" if medium.endlos else kurztext(medium)
-    return {"png": base64.b64encode(png).decode(), "masse": masse,
+    return {"png": base64.b64encode(png).decode(), "masse": masse, "laenge_mm": lay.laenge_mm,
             "schrift_mm": round(lay.schriftgroesse * 25.4 / logik.DPI, 1), "am_anschlag": list(lay.am_anschlag)}
 
 
@@ -387,14 +387,14 @@ def op_drucken(a: dict) -> dict:
 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["antwort", "zeilen", "groessen", "rote_zeilen", "links", "rahmen", "rahmen_rot", "qr", "anzahl", "hoehe_mm", "format"],
+    "required": ["antwort", "zeilen", "groessen", "rote_zeilen", "links", "rahmen", "rahmen_rot", "qr", "anzahl", "hoehe_mm", "laenge_auto", "format"],
     "properties": {
         "antwort": {"type": "string", "description": "ein kurzer deutscher Satz: was geändert wurde oder eine Rückfrage"},
         "zeilen": {"type": "array", "items": {"type": "string"}, "maxItems": logik.MAX_ZEILEN},
         "groessen": {"type": "array", "items": {"type": "string", "enum": list(logik.STUFEN)}, "maxItems": logik.MAX_ZEILEN},
         "rote_zeilen": {"type": "array", "items": {"type": "integer"}},
         "links": {"type": "boolean"}, "rahmen": {"type": "boolean"}, "rahmen_rot": {"type": "boolean"}, "qr": {"type": "string"},
-        "anzahl": {"type": "integer", "minimum": 1, "maximum": 20}, "hoehe_mm": {"type": "number"},
+        "anzahl": {"type": "integer", "minimum": 1, "maximum": 20}, "hoehe_mm": {"type": "number"}, "laenge_auto": {"type": "boolean"},
         "format": {"type": "string", "enum": ["hoch", "quer"]}},
 }
 
@@ -426,7 +426,8 @@ Regeln:
 - hoehe_mm gilt nur bei Endlosrolle und ist die Länge, die von der Rolle abgeschnitten wird: 20 bis 25, größer nur auf
   ausdrücklichen Wunsch (höchstens 100). Die andere Seite ist immer die Rollenbreite.
 - format gilt nur bei Endlosrolle: "hoch" = Text läuft über die Rollenbreite, "quer" = Text um 90 Grad gedreht, entlang des
-  Bandes. Ohne Wunsch unverändert lassen. Bei Wechsel auf "quer" ohne genannte Länge hoehe_mm auf 60 setzen.
+  Bandes. Ohne Wunsch unverändert lassen. Bei Wechsel auf "quer" ohne genannte Länge laenge_auto auf true setzen.
+- laenge_auto true = die Länge richtet sich nach dem Text, hoehe_mm zählt dann nicht. Nennt der Nutzer eine Länge: false.
 - Du kannst nicht drucken. Wird Drucken verlangt: in "antwort" auf den Druckknopf hinweisen, nie behaupten, es sei gedruckt."""
 
 

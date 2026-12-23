@@ -7,6 +7,7 @@
 - **App-Dienst:** Schriftstufe je Zeile, linksbündig, Vorlagen speichern, ändern, entfernen, exportieren und importieren, Serien aus CSV oder Numbers (Zusatz `numbers`).
 - **Formatfüllend:** Ein Symbol oder Bild allein füllt das Etikett, auf runden Rollen bis zum Rand des Druckkreises. Mit Text zusammen richtet sich ein Symbol nach seiner Form statt nach dem Schriftkasten und wird größer.
 - **Makros im App-Dienst:** `{datum}`, `{datum lang}`, `{tag}`, `{monat}`, `{kw}`, `{jahr}`, `{uhrzeit}` (Datum mit `+Tage`) und `{nr}` als laufende Nummer über die Kopien. Sie werden erst bei Vorschau und Druck ausgefüllt, der Chat lässt sie stehen.
+- **Automatische Länge auf Endlosrollen** (`laenge_auto` im App-Dienst): Das Etikett wird so lang wie sein Inhalt, 12 bis 100 mm.
 - **Hoch- und Querformat auf Endlosrollen** im App-Dienst (`format`). Hoch: Text über die Rollenbreite. Quer: um 90 Grad gedreht, entlang des Bandes. Die Vorschau zeigt das Etikett so, wie es aus dem Drucker kommt.
 - **Neue Niimbot-Rollen** lassen sich über den App-Dienst anlegen (`rolle_anlegen`) und stehen in einer Datei, die auch der MCP-Server liest. Rechteckige Rollen jetzt ab 20 mm Breite (bisher nur 50 mm; schmalere noch nicht am Gerät geprüft).
 

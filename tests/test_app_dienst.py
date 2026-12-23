@@ -458,3 +458,40 @@ def test_format_nur_endlos_und_in_vorlagen():
     assert ad._parameter(ad.etikett({"zeilen": ["x"], "format": "hoch"}), FEST)["laenge_mm"] is None
     assert ad._saeubern({"zeilen": ["x"], "format": "hoch"}, "n", ["endlos"])["format"] == "hoch"
     assert "format" not in ad._saeubern({"zeilen": ["x"], "format": "schraeg"}, "n", ["endlos"])
+
+
+def _rand(datei, laengs):
+    """Leerer Streifen am Anfang und Ende des Bandes in px."""
+    from PIL import Image, ImageOps
+    b = ImageOps.invert(Image.open(datei).convert("L"))
+    x0, y0, x1, y1 = b.getbbox()
+    return (y0, b.height - y1) if laengs else (x0, b.width - x1)
+
+
+@pytest.mark.parametrize("form", ["hoch", "quer"])
+@pytest.mark.parametrize("zusatz", [{}, {"groessen": ["gross", "klein"]}, {"groessen": ["klein", "klein"]}, {"links": True},
+                                    {"qr": "https://example.org"}, {"zeilen": ["Salz"]}, {"zeilen": ["\U0001f60a"]}])
+def test_laenge_richtet_sich_nach_dem_text(tmp_path, monkeypatch, form, zusatz):
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    e = {"zeilen": ["Gewürze", "Regal 2"], "format": form, "hoehe_mm": 22, "laenge_auto": True} | zusatz
+    _, lay, ziel = server._vorschau(drucker="haupt", medium=ENDLOS, **ad._parameter(ad.etikett(e), ENDLOS))
+    assert 12 <= lay.laenge_mm <= 100 and lay.laenge_mm == int(lay.laenge_mm)
+    oben, unten = _rand(logik.druckdatei(ziel), True)
+    assert 0 < oben and 0 < unten, "nichts abgeschnitten"
+    if lay.laenge_mm > 12:
+        assert oben + unten < logik.mm_zu_px(12), "kein langes leeres Band"
+    # gleiche Schrift wie auf dem laengsten Etikett: die Laenge folgt dem Text, nicht umgekehrt
+    _, lang, _ = server._vorschau(drucker="haupt", medium=ENDLOS, **ad._parameter(ad.etikett(e | {"laenge_auto": False, "hoehe_mm": 100}), ENDLOS))
+    assert lay.zeilen_px == lang.zeilen_px
+
+
+def test_automatische_laenge_waechst_mit_text_und_gilt_nur_endlos(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    def laenge(z, medium=ENDLOS, d="haupt", **k):
+        e = ad.etikett({"zeilen": z, "format": "quer", "laenge_auto": True} | k)
+        return server._vorschau(drucker=d, medium=medium, **ad._parameter(e, medium))[1].laenge_mm
+    assert laenge(["Salz", "1"]) < laenge(["Gewürze", "Regal 2"]) <= laenge(["Gewürzmischung", "Regal 2"])
+    assert laenge(["Salz", "1"], groessen=["klein", "klein"]) < laenge(["Salz", "1"])
+    assert laenge(["Ein sehr langer Text, der auf kein Etikett in voller Größe passt"]) == 100
+    assert laenge(["x"], FEST, "zweit") == FEST.laenge_mm
+    assert ad._saeubern({"zeilen": ["x"], "laenge_auto": True}, "n", ["endlos"])["laenge_auto"] is True

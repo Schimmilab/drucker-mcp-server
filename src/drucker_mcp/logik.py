@@ -422,12 +422,21 @@ def _allein(symbol: str | None, grau: Image.Image | None, stufe: str, masse: tup
     return Layout(rolle, lauf, g, float(laenge_mm), 0, quer, (g,) if symbol else (), ())
 
 
-def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: Path, laenge_mm: float, quer: bool,
+LAENGE_MIN_MM, LAENGE_MAX_MM = 12, 100   # Endlosrolle
+
+
+def _laenge_fuer(px: float) -> float:
+    """Ganze mm, in die der Inhalt passt."""
+    return float(min(LAENGE_MAX_MM, max(LAENGE_MIN_MM, math.ceil(px * 25.4 / DPI))))
+
+
+def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: Path, laenge_mm: float | None, quer: bool,
                    qr_text: str | None = None, rahmen: bool = False, schrift: str | None = None,
                    rote_zeilen: list[int] | None = None, rahmen_rot: bool = False, kreis: int | None = None,
                    links: bool = False, bild: Image.Image | None = None, bild_platz: str = "auto",
                    bild_groesse: str = "mittel") -> Layout:
     """Wie rendern(), aber mit einer Stufe je Zeile (klein/mittel/gross). kreis = Durchmesser in px bei runden Rollen:
+    laenge_mm None = so lang wie der Inhalt (Endlosrolle).
     links: linksbuendiger Block (Adresse), Zeilen gleicher Stufe gleich gross.
     Das Bild ist dann kreis x kreis gross, der Text nutzt den Kreis statt des Quadrats darin; den Rahmen zeichnet druckbild."""
     grau, platz = bild, bild_platz
@@ -449,7 +458,8 @@ def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: P
     if (rot or rahmen_rot) and not quer:
         raise ValueError("Rot gibt es nur bei Etiketten mit Text quer (Niimbot).")
     zeilen = [ersetze_platzhalter(z) for z in zeilen]
-    rolle, lauf = mm_zu_px(medium.breite_mm), mm_zu_px(laenge_mm)
+    passend = laenge_mm is None   # erst mit der groessten Laenge setzen, dann auf den Inhalt kuerzen
+    rolle, lauf = mm_zu_px(medium.breite_mm), mm_zu_px(LAENGE_MAX_MM if passend else laenge_mm)
     b, h = (kreis, kreis) if kreis else (rolle, lauf) if quer else (lauf, rolle)
     x0, x1, qr_px, innen = RAND_PX, b - RAND_PX, 0, kreis - 2 * RAND_PX if kreis else None
     if qr_text:
@@ -459,6 +469,11 @@ def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: P
         qr_x, x0 = x0, x0 + qr_px + RAND_PX
     symbol = grafik.einzelsymbol(zeilen)
     if not qr_text and (symbol and not grau or grau and not zeilen):   # nur ein Symbol oder Bild: formatfuellend
+        if passend:
+            seite = 1.0 if symbol else grau.height / grau.width if quer else grau.width / grau.height
+            laenge_mm = _laenge_fuer((rolle - 2 * RAND_PX) * seite + 2 * RAND_PX)
+            lauf = mm_zu_px(laenge_mm)
+            b, h = (rolle, lauf) if quer else (lauf, rolle)
         return _allein(symbol, grau, stufen[0] if symbol else bild_groesse, (b, h), kreis, rahmen or rahmen_rot,
                        rahmen_rot, bool(rot), schrift, ziel, quer, rolle, lauf, laenge_mm)
     links_b = links_h = links_x = 0
@@ -474,6 +489,18 @@ def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: P
         zeilen, stufen, rot = ["", *zeilen], [f"bild-{bild_groesse}", *stufen], {i + 1 for i in rot}
     groessen, voll = satz(zeilen, stufen, x1 - x0, (rolle if kreis else h) - 2 * RAND_PX, innen, schrift, links,
                           grau.width / grau.height if grau else 0)
+
+    if passend:
+        if quer:
+            text = sum(groessen) + STUFEN_ABSTAND * sum(groessen[:-1])
+            laenge_mm = _laenge_fuer(max(text, qr_px, links_h) + 2 * RAND_PX)
+            h = lauf = mm_zu_px(laenge_mm)
+        else:
+            text = max(g * grau.width / grau.height if oben and i == 0 else grafik.breite(z, _schrift(g, schrift))
+                       for i, (z, g) in enumerate(zip(zeilen, groessen)))
+            laenge_mm = _laenge_fuer(x0 + text + RAND_PX)
+            b = lauf = mm_zu_px(laenge_mm)
+            x1 = b - RAND_PX
 
     farbig = bool(rot) or rahmen_rot
     bild = Image.new("RGB", (b, h), (255, 255, 255)) if farbig else Image.new("1", (b, h), 1)
