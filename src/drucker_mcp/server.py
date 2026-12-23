@@ -35,7 +35,7 @@ from pathlib import Path
 from fastmcp import FastMCP
 from PIL import Image
 
-from drucker_mcp import cups, ipp, logik, niimbot
+from drucker_mcp import cups, grafik, ipp, logik, niimbot
 
 AUSGABE = Path(os.environ.get("DRUCKER_AUSGABE") or Path.home() / ".cache" / "drucker-mcp")
 
@@ -104,10 +104,10 @@ def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
         return logik.Medium(seite, seite, f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
                             beschreibung=f"Niimbot rund Ø {breite:g} mm, {farbe} (bedruckt Ø "
                                          f"{breite - 2 * niimbot.KREIS_RAND_MM:g} mm; {rolle.text()})")
-    if breite != 50:
-        raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: bisher ist nur 50 mm am Gerät geprüft.")
+    if not niimbot.MIN_BREITE_MM <= breite <= 50:
+        raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: möglich sind {niimbot.MIN_BREITE_MM} bis 50 mm.")
     nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX)
-    return logik.Medium(logik._px_zu_mm(niimbot.KOPF_PX), nutz_laenge, f"niimbot:{rolle.barcode}",
+    return logik.Medium(logik._px_zu_mm(niimbot.nutz_px(breite)), nutz_laenge, f"niimbot:{rolle.barcode}",
                         zweifarbig=zweifarbig,
                         beschreibung=f"Niimbot {breite:g} × {laenge:g} mm, {farbe} ({rolle.text()})")
 
@@ -183,9 +183,20 @@ _zaehler = 0
 def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
               drucker: str = "haupt", rote_zeilen: list[int] | None = None,
               rahmen_rot: bool = False,
-              medium: logik.Medium | None = None) -> tuple[logik.Medium, logik.Layout, Path]:
-    """medium: bereits gelesene Rolle (Live-Vorschau der App). Ohne Angabe wird sie vom Drucker gelesen."""
+              medium: logik.Medium | None = None,
+              stufen: list[str] | None = None, links: bool = False, bild: Image.Image | None = None,
+              bild_platz: str = "auto", bild_groesse: str = "mittel") -> tuple[logik.Medium, logik.Layout, Path]:
+    """medium: bereits gelesene Rolle (Live-Vorschau der App). Ohne Angabe wird sie vom Drucker gelesen.
+    stufen: Schriftstufe je Zeile (klein/mittel/gross); ersetzt dann groesse. links: nur mit stufen, linksbuendiger Block."""
     medium = medium or _medium_fuer(drucker)
+    bildwerte = {"bild": bild, "bild_platz": bild_platz, "bild_groesse": bild_groesse}
+    if not stufen and not qr and grafik.einzelsymbol(zeilen) and not (medium.endlos and laenge_mm is None):
+        zeilen, stufen = [zeilen[0].strip()], ["klein" if groesse == "klein" else "gross"]   # einzelnes Symbol fuellt das Etikett
+    if bild and not stufen:   # Bilder kann nur der Satz mit Stufen
+        zeilen = [z for z in zeilen if z.strip()]
+        stufen = ["mittel"] * len(zeilen)
+        if medium.endlos and laenge_mm is None:
+            raise ValueError("Mit Bild braucht die Endlosrolle laenge_mm (z. B. 25 mit quer=true).")
     if drucker == "niimbot":
         quer, laenge_mm = True, medium.laenge_mm   # Text über die Rollenbreite, wie die Etiketten aufgeklebt werden
     elif drucker == "zweit" and not medium.endlos:
@@ -201,25 +212,46 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     if barcode and niimbot.ist_rund(barcode):
         # Runde Rolle: Rahmen = Kreis, gezeichnet in druckbild; das Layout selbst bleibt rahmenlos.
         logik.pruefe_rot(zeilen, medium, rote_zeilen, rahmen_rot)
-        lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse,
-                            quer=quer, schrift=os.environ.get("DRUCKER_SCHRIFT"), rote_zeilen=rote_zeilen)
         breite = niimbot.format_der_rolle(niimbot.Rolle(barcode, "", 0, 0, 1))[0]
+        if stufen or bild:
+            lay = logik.rendern_stufen(zeilen, stufen, medium, ziel, laenge_mm, quer, qr or None,
+                                       schrift=os.environ.get("DRUCKER_SCHRIFT"), rote_zeilen=rote_zeilen,
+                                       rahmen=rahmen, rahmen_rot=rahmen_rot, kreis=niimbot.kreis_px(breite), links=links, **bildwerte)
+        else:
+            lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse,
+                                quer=quer, schrift=os.environ.get("DRUCKER_SCHRIFT"), rote_zeilen=rote_zeilen)
         farbe = logik.ROT if rahmen_rot else ((0, 0, 0) if rahmen else None)
         with Image.open(ziel) as etikett:
             bild = niimbot.druckbild(etikett, breite, niimbot.kreis_px(breite), farbe)
         bild.save(ziel)
         bild.save(logik.druckdatei(ziel))
         return medium, lay, ziel
-    lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
-                        rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
-                        rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)
+    if stufen or bild:
+        lay = logik.rendern_stufen(zeilen, stufen, medium, ziel, laenge_mm or medium.laenge_mm, quer, qr or None, rahmen,
+                                   os.environ.get("DRUCKER_SCHRIFT"), rote_zeilen, rahmen_rot, links=links, **bildwerte)
+    else:
+        lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
+                            rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
+                            rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)
     if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. Rand (1 mm oben, 2 mm unten) = genau das Druckbild
         voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + niimbot.RAND_LAENGS_PX)
         with Image.open(ziel) as etikett:
+            rand = max(0, (niimbot.KOPF_PX - round(etikett.width + 2 * logik.DPI / 25.4)) // 2) if etikett.width < niimbot.KOPF_PX else 0
             bild = niimbot.druckbild(etikett, voll)
-        bild.save(ziel)
+        bild.crop((rand, 0, bild.width - rand, bild.height)).save(ziel)   # schmale Rolle: nur das Etikett zeigen
         bild.save(logik.druckdatei(ziel))
     return medium, lay, ziel
+
+
+def _bild_datei(pfad: str) -> Image.Image | None:
+    if not pfad.strip():
+        return None
+    p = Path(pfad).expanduser()
+    if not p.is_file():
+        raise ValueError(f"Bilddatei nicht gefunden: {pfad}")
+    if p.stat().st_size > grafik.MAX_BILD_BYTES:
+        raise ValueError("Das Bild ist größer als 25 MB.")
+    return grafik.lade(p.read_bytes())
 
 
 def _beschreibung(medium: logik.Medium, lay: logik.Layout, ziel: Path) -> str:
@@ -271,10 +303,15 @@ def etikett_rolle(drucker: str = "haupt") -> str:
 def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: float | None = None,
                      quer: bool = False, qr: str = "",
                      rahmen: bool = False, drucker: str = "haupt",
-                     rote_zeilen: list[int] | None = None, rahmen_rot: bool = False) -> str:
+                     rote_zeilen: list[int] | None = None, rahmen_rot: bool = False,
+                     bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel") -> str:
     """Rendert ein Etikett passend zur eingelegten Rolle als PNG, OHNE zu drucken.
 
-    zeilen: 1–6 Textzeilen. {datum} = heute.
+    zeilen: 1–6 Textzeilen. {datum} = heute. Emojis und Symbole (😊 ❤ 🌶 ⚠ ★) gehen direkt im Text und werden
+      einfarbig gedruckt; mit bild darf die Liste leer sein.
+    bild: Pfad zu einer Grafik oder einem Foto (PNG, JPG, auf dem Mac auch HEIC), wird schwarz-weiß umgesetzt.
+      bild_platz: 'links', 'oben' oder 'auto' (rund = oben, sonst links); bild_groesse: 'klein', 'mittel', 'gross'.
+      Nicht zusammen mit qr; auf Endlosrollen laenge_mm angeben.
     groesse: Schrift-Obergrenze 'klein' (~4 mm), 'mittel' (~7 mm, Standard) oder 'gross' (füllt die
       Rollenbreite). Auf Endlosrollen bestimmt sie damit auch die Länge des Etiketts.
     laenge_mm: feste Länge, nur bei Endlosrolle; die Schrift wird dann so groß wie hineinpasst.
@@ -286,28 +323,34 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
     rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
       Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
     """
-    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot))
+    return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
+                                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse))
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
 def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
                     laenge_mm: float | None = None, quer: bool = False, qr: str = "",
                     rahmen: bool = False, drucker: str = "haupt",
-                    rote_zeilen: list[int] | None = None, rahmen_rot: bool = False) -> str:
+                    rote_zeilen: list[int] | None = None, rahmen_rot: bool = False,
+                    bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel") -> str:
     """Druckt ein Etikett auf dem Etikettendrucker – nur auf ausdrücklichen Auftrag, vorher etikett_vorschau.
 
     Gleiche Parameter wie etikett_vorschau, dazu kopien (1–20). Die Rolle wird vor dem Druck gelesen.
     """
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
-    return _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot)
+    return _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot,
+                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse)
 
 
 def _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot,
-             medium: logik.Medium | None = None) -> str:
+             medium: logik.Medium | None = None, stufen: list[str] | None = None,
+             links: bool = False, bild: Image.Image | None = None, bild_platz: str = "auto",
+             bild_groesse: str = "mittel") -> str:
     """medium: gerade eben gelesene Rolle; ohne Angabe wird sie hier gelesen."""
     medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
-                                  medium=medium)
+                                  medium=medium, stufen=stufen, links=links, bild=bild, bild_platz=bild_platz,
+                                  bild_groesse=bild_groesse)
     if drucker == "niimbot" and _niimbot_url():
         # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei anderer Artikelnummer ab (409).
         barcode = medium.roh.removeprefix("niimbot:")
@@ -334,7 +377,7 @@ def _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote
     # dann kommen N Etiketten am Stueck (18.11.2026, 3 x Aquasure-Etikett).
     opt = logik.cups_optionen_etikett(medium, lay)
     queue, datei = _etikett_queue(), str(logik.druckdatei(ziel))
-    auftraege = [cups.drucken(queue, datei, opt, titel="Etikett: " + zeilen[0][:40]) for _ in range(kopien)]
+    auftraege = [cups.drucken(queue, datei, opt, titel="Etikett: " + (zeilen[0] if zeilen else "Bild")[:40]) for _ in range(kopien)]
     return f"Gedruckt: {kopien}× einzeln geschnitten, Aufträge {', '.join(auftraege)}\n" + _beschreibung(medium, lay, ziel)
 
 

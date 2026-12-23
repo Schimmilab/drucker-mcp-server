@@ -58,6 +58,7 @@ Die Queue-Namen zeigt `lpstat -p`.
 | `DRUCKER_ETIKETT2_TOKEN` | Token für dessen `POST /print` — oder `DRUCKER_ETIKETT2_KEYCHAIN` = Name des macOS-Keychain-Eintrags |
 | `DRUCKER_NIIMBOT_PORT` | serieller Port des Niimbot (optional; sonst automatisch über USB-VID `0x3513`) |
 | `DRUCKER_NIIMBOT_ROLLEN` | weitere Niimbot-Rollen als JSON, z. B. `{"12345678": "50x30"}` oder `"50x30 rot"` |
+| `DRUCKER_NIIMBOT_ROLLEN_DATEI` | JSON-Datei mit selbst angelegten Rollen (Standard `~/.config/drucker-mcp/niimbot-rollen.json`), gleiches Format; `DRUCKER_NIIMBOT_ROLLEN` hat Vorrang |
 
 ## Zweiter Etikettendrucker über HTTP (ab 0.2.0)
 
@@ -77,7 +78,7 @@ Der MCP-Server rendert das Etikett genau in der Punktzahl, die brother_ql für d
 Niimbot-Drucker (am **B2 Pro** erprobt) sprechen über das USB-Kabel dasselbe serielle Protokoll wie über Bluetooth. Der Server druckt damit direkt, ohne App und ohne Konto (Protokoll nach [niimprint](https://github.com/AndBondStyle/niimprint) und [niimbluelib](https://github.com/MultiMote/niimbluelib)).
 
 - **Rolle per RFID:** Jede Niimbot-Rolle hat ein RFID-Tag mit Artikelnummer, Zähler und **Etikettenart** (Lücke, Schwarzmarke …). Die Etikettenart wird vor jedem Druck gelesen und an den Drucker gegeben; mit der falschen schiebt er mehrere Etiketten durch.
-- **Größe:** steht nicht im Tag. Bekannte Artikelnummern sind eingebaut (50 × 30 weiß, 50 × 30 Rot/Schwarz), weitere über `DRUCKER_NIIMBOT_ROLLEN`. Unbekannte Rolle → Abbruch mit der Artikelnummer in der Meldung.
+- **Größe:** steht nicht im Tag. Bekannte Artikelnummern sind eingebaut (50 × 30 weiß, 50 × 30 Rot/Schwarz), weitere über `DRUCKER_NIIMBOT_ROLLEN` oder die Rollendatei (die Etiketten-App fragt danach und schreibt sie). Rechteckige Rollen von 20 bis 50 mm Breite; am Gerät geprüft sind 50 mm und rund 34 mm. Unbekannte Rolle → Abbruch mit der Artikelnummer in der Meldung.
 - **Rot/Schwarz:** auf Rot/Schwarz-Rollen `rote_zeilen=[2]` (Zeilennummern ab 1) und `rahmen_rot=True`. Auf einer einfarbigen Rolle wird Rot abgelehnt.
 - **Layout:** Text quer über die 50 mm, Druckbreite 560 Punkte bei 300 dpi, 1 mm Rand oben und 2 mm unten (am Gerät gemessen: unten druckt der B2 Pro die letzten ~1,4 mm nicht). Die Vorschau zeigt genau das Druckbild.
 - Vor dem Druck wird die Rolle erneut gelesen; wurde sie seit der Vorschau gewechselt, wird nicht gedruckt.

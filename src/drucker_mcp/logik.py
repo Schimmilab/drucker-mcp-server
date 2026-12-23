@@ -4,12 +4,15 @@ Alles hier ist ohne Drucker testbar. Der Geraetezugriff liegt in ipp.py und cups
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+
+from drucker_mcp import grafik
 
 DPI = 300
 RAND_PX = 18          # Innenabstand zum Rand des Etiketts
@@ -135,6 +138,8 @@ class Layout:
     laenge_mm: float
     qr_px: int = 0      # Kantenlaenge des QR-Codes, 0 = keiner
     quer: bool = False  # Text laeuft quer zur Rolle (Etikett kurz, Rollenbreite = Textbreite)
+    zeilen_px: tuple[int, ...] = ()   # Schrifthoehe je Zeile, nur beim Satz mit Stufen
+    am_anschlag: tuple[int, ...] = ()  # Zeilen (ab 1) mit Stufe 'gross', die nicht mehr wachsen konnten
 
 
 def layout(zeilen: list[str], medium: Medium, laenge_mm: float | None = None,
@@ -169,7 +174,7 @@ def layout(zeilen: list[str], medium: Medium, laenge_mm: float | None = None,
     obergrenze = min(nutz_h, 220, GROESSEN[groesse])
     for groesse_px in range(obergrenze, 7, -1):
         f = _schrift(groesse_px, schrift)
-        breiten = [d.textlength(z, font=f) for z in zeilen]
+        breiten = [grafik.breite(z, f) for z in zeilen]
         block_h = groesse_px * len(zeilen) + groesse_px * ZEILENABSTAND * (len(zeilen) - 1)
         if block_h > nutz_h:
             continue
@@ -213,7 +218,7 @@ def layout_quer(zeilen: list[str], medium: Medium, laenge_mm: float, qr: bool = 
     for g in range(min(nutz_h, 220, GROESSEN[groesse]), 7, -1):
         f = _schrift(g, schrift)
         block_h = g * len(zeilen) + g * ZEILENABSTAND * (len(zeilen) - 1)
-        if block_h <= nutz_h and max(probe.textlength(z, font=f) for z in zeilen) <= nutz_b:
+        if block_h <= nutz_h and max(grafik.breite(z, f) for z in zeilen) <= nutz_b:
             return Layout(breite, hoehe, g, float(laenge_mm), qr_px, True)
     raise ValueError("Text passt quer nicht aufs Etikett. Weniger Text, ohne QR oder größere laenge_mm.")
 
@@ -265,7 +270,7 @@ def rendern(zeilen: list[str], medium: Medium, ziel: Path, laenge_mm: float | No
     y = (lay.breite_px - block_h) / 2
     mitte_x = x0 + (lay.laenge_px - RAND_PX - x0) / 2
     for z in zeilen:
-        d.text((mitte_x, y + lay.schriftgroesse / 2), z, font=f, fill=0, anchor="mm")
+        grafik.zeichne(d, (mitte_x, y + lay.schriftgroesse / 2), z, f, 0)
         y += zeilen_h
     if rahmen:
         d.rectangle((3, 3, lay.laenge_px - 4, lay.breite_px - 4), outline=0, width=4)
@@ -299,7 +304,7 @@ def _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, gro
     y = (lay.laenge_px - block_h) / 2
     mitte_x = x0 + (lay.breite_px - RAND_PX - x0) / 2
     for i, z in enumerate(zeilen):
-        d.text((mitte_x, y + g / 2), z, font=f, fill=ROT if i in rot else schwarz, anchor="mm")
+        grafik.zeichne(d, (mitte_x, y + g / 2), z, f, ROT if i in rot else schwarz)
         y += g * (1 + ZEILENABSTAND)
     if rahmen or rahmen_rot:
         d.rectangle((3, 3, lay.breite_px - 4, lay.laenge_px - 4), outline=ROT if rahmen_rot else schwarz, width=4)
@@ -307,6 +312,200 @@ def _rendern_quer(zeilen, medium, ziel, laenge_mm, qr_text, rahmen, schrift, gro
     bild.save(ziel)
     bild.save(druckdatei(ziel))
     return lay
+
+
+# ── Satz mit Schriftstufe je Zeile ───────────────────────────────────────────
+# Anders als layout()/layout_quer() bekommt jede Zeile ihre eigene Groesse: Eine lange Zeile haelt die kurzen nicht klein.
+STUFEN = {"klein": 0.6, "mittel": 1.0, "gross": 1.6}
+STUFEN_ABSTAND = 0.1     # Anteil der Schrifthoehe zwischen zwei Zeilen
+MAX_VORSPRUNG = 1.5      # eine 'mittel'-Zeile wird hoechstens so viel groesser als die kleinste andere
+# Ein Bild ueber dem Text wird wie eine Zeile gesetzt, nur mit mehr Gewicht.
+BILD_GEWICHT = {"bild-klein": 1.3, "bild-mittel": 2.2, "bild-gross": 4.0}
+BILD_ANTEIL = {"klein": 0.25, "mittel": 0.38, "gross": 0.55}   # Bild links: Anteil an der Breite
+SYMBOL_GEWICHT = 1.5     # ein Symbol als eigene Zeile darf mehr Platz nehmen als eine Textzeile
+KLEIN_MIN_PX = 24        # 'klein' schrumpft nicht unter ~1,5 mm Versalhoehe
+
+
+def _in_kreis(form, mitte: float, r: float) -> float:
+    """Groesste Schrifthoehe, bei der ein Symbol mit Zeilenmitte 'mitte' ganz im Kreis bleibt."""
+    c = mitte ** 2 - r ** 2
+    if c >= 0:
+        return 1.0
+    return min((-mitte * y + ((mitte * y) ** 2 - (x * x + y * y) * c) ** 0.5) / (x * x + y * y) for x, y in form if x or y)
+
+
+def _satz(zeilen: list[str], stufen: list[str], breite: int, hoehe: int, kreis: int | None,
+          schrift: str | None, deckel: list[int], links: bool, bild: float = 0) -> list[int] | None:
+    """Groesste Schrifthoehen, mit denen alles in das Rechteck (oder den Kreis) passt. None = passt nicht."""
+    je_px = [bild if s in BILD_GEWICHT else grafik.breite(z, _schrift(200, schrift)) / 200 for z, s in zip(zeilen, stufen)]
+    gewicht = [(STUFEN | BILD_GEWICHT)[s] for s in stufen]
+    formen = [None] * len(zeilen)
+    if kreis:   # ein Symbol allein in der Zeile: seine Form muss in den Kreis, nicht der Kasten der Schrift
+        for i, z in enumerate(zeilen):
+            if zeichen := grafik.einzelsymbol([z]):
+                formen[i] = grafik.umriss(zeichen, _schrift(100, schrift))
+                gewicht[i] *= SYMBOL_GEWICHT
+    bestes, wert = None, None
+    for basis in range(8, 221, 2):
+        g = [min(basis * w, d) for w, d in zip(gewicht, deckel)]
+        for _ in range(60):   # schmalere Zeilen verschieben die anderen im Kreis: wiederholen, bis nichts mehr schrumpft
+            block = sum(g) + STUFEN_ABSTAND * sum(g[:-1])
+            y, neu, faktor = -block / 2, [], 1.0
+            blockbreite = max(gi * b for gi, b in zip(g, je_px))
+            for gi, b, form in zip(g, je_px, formen):
+                rand = max(abs(y), abs(y + gi))
+                platz = 2 * max(0.0, (kreis / 2) ** 2 - rand ** 2) ** 0.5 if kreis else breite
+                grenze = _in_kreis(form, y + gi / 2, kreis / 2) if form else platz / b if b else gi
+                neu.append((gi + min(gi, grenze)) / 2 if form and grenze < gi else min(gi, grenze))
+                if not form:
+                    faktor = min(faktor, platz / blockbreite if blockbreite else 1.0)
+                y += gi * (1 + STUFEN_ABSTAND)
+            grenze = MAX_VORSPRUNG * min(n / w for n, w in zip(neu, gewicht))
+            neu = [min(n, grenze * w) if s == "mittel" else n for n, w, s in zip(neu, gewicht, stufen)]
+            if links:   # Adressblock: gleiche Stufe = gleiche Groesse, der ganze Block schrumpft gemeinsam
+                neu = [gi * faktor for gi in g]
+            fertig = all(a - n < 0.25 for a, n in zip(g, neu))
+            g = neu
+            if fertig:
+                break
+        else:
+            continue
+        ganz = [int(x) for x in g]
+        if min(ganz) < 8 or sum(g) + STUFEN_ABSTAND * sum(g[:-1]) > (kreis or hoehe):
+            continue
+        w = sum(a * math.log(x) for a, x in zip(gewicht, ganz))
+        if wert is None or w > wert:
+            bestes, wert = ganz, w
+    return bestes
+
+
+def satz(zeilen: list[str], stufen: list[str], breite: int, hoehe: int, kreis: int | None = None,
+         schrift: str | None = None, links: bool = False, bild: float = 0) -> tuple[list[int], list[int]]:
+    """Schrifthoehe je Zeile nach Stufe; dazu die 'gross'-Zeilen (ab 1), die schon am Anschlag sind.
+    bild: Breite/Hoehe des Bildes, das als Zeile mit Stufe 'bild-…' mitgesetzt wird."""
+    frei = [10_000] * len(zeilen)
+    auto = _satz(zeilen, [s if s in BILD_GEWICHT else "mittel" for s in stufen], breite, hoehe, kreis, schrift, frei, links, bild)
+    if auto is None:
+        raise ValueError("Das passt nicht aufs Etikett. Weniger Text, kleineres Bild oder ohne QR-Code.")
+    if set(stufen) <= {"mittel", *BILD_GEWICHT}:
+        return auto, []
+    # 'klein' misst sich an der Automatik, sonst waere "alles klein" dasselbe wie "alles gross"
+    deckel = [min(a, max(KLEIN_MIN_PX, int(a * STUFEN["klein"]))) if s == "klein" else f
+              for a, s, f in zip(auto, stufen, frei)]
+    g = _satz(zeilen, stufen, breite, hoehe, kreis, schrift, deckel, links, bild) or auto
+    return g, [i + 1 for i, s in enumerate(stufen) if s == "gross" and g[i] < auto[i] * 1.05]
+
+
+def _allein(symbol: str | None, grau: Image.Image | None, stufe: str, masse: tuple[int, int], kreis: int | None,
+            rahmen: bool, rahmen_rot: bool, rot: bool, schrift: str | None, ziel: Path, quer: bool,
+            rolle: int, lauf: int, laenge_mm: float) -> Layout:
+    """Etikett aus einem einzigen Symbol oder Bild. 'mittel' und 'gross' fuellen es, 'klein' laesst Luft."""
+    b, h = masse
+    farbig = rot or rahmen_rot
+    bild = Image.new("RGB", (b, h), (255, 255, 255)) if farbig else Image.new("1", (b, h), 1)
+    d = ImageDraw.Draw(bild)
+    d.fontmode = "1"
+    schwarz = (0, 0, 0) if farbig else 0
+    innen = kreis - 2 * RAND_PX if kreis and rahmen else kreis   # der Kreisrahmen (druckbild) bleibt frei
+    platz, anteil = (b - 2 * RAND_PX, h - 2 * RAND_PX), STUFEN["klein"] if stufe == "klein" else 1.0
+    g = 0
+    if symbol:
+        g = grafik.symbol_fuellend(d, (b / 2, h / 2), symbol, _schrift(40, schrift), platz, innen, anteil, ROT if rot else schwarz)
+    else:
+        sw, x, y = grafik.bild_fuellend(grau, platz, innen, stufe, anteil)
+        bild.paste(sw.convert(bild.mode), (round(b / 2 - x), round(h / 2 - y)))
+    if rahmen and not kreis:
+        d.rectangle((3, 3, b - 4, h - 4), outline=ROT if rahmen_rot else schwarz, width=4)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    bild.save(ziel)
+    (bild if quer else bild.rotate(90, expand=True)).save(druckdatei(ziel))
+    return Layout(rolle, lauf, g, float(laenge_mm), 0, quer, (g,) if symbol else (), ())
+
+
+def rendern_stufen(zeilen: list[str], stufen: list[str], medium: Medium, ziel: Path, laenge_mm: float, quer: bool,
+                   qr_text: str | None = None, rahmen: bool = False, schrift: str | None = None,
+                   rote_zeilen: list[int] | None = None, rahmen_rot: bool = False, kreis: int | None = None,
+                   links: bool = False, bild: Image.Image | None = None, bild_platz: str = "auto",
+                   bild_groesse: str = "mittel") -> Layout:
+    """Wie rendern(), aber mit einer Stufe je Zeile (klein/mittel/gross). kreis = Durchmesser in px bei runden Rollen:
+    links: linksbuendiger Block (Adresse), Zeilen gleicher Stufe gleich gross.
+    Das Bild ist dann kreis x kreis gross, der Text nutzt den Kreis statt des Quadrats darin; den Rahmen zeichnet druckbild."""
+    grau, platz = bild, bild_platz
+    if grau and qr_text:
+        raise ValueError("Bild und QR-Code zusammen passen nicht aufs Etikett. Bitte eins davon weglassen.")
+    if platz not in ("auto", "links", "oben") or bild_groesse not in STUFEN:
+        raise ValueError("Bild: Platz 'auto', 'links' oder 'oben', Größe 'klein', 'mittel' oder 'gross'.")
+    if platz == "auto":
+        platz = "oben" if kreis else "links"
+    if not zeilen:
+        platz = "oben"
+    if (not zeilen and not grau) or any(not z.strip() for z in zeilen) or len(zeilen) != len(stufen):
+        raise ValueError("Je nicht-leerer Zeile genau eine Schriftstufe angeben.")
+    if len(zeilen) > MAX_ZEILEN:
+        raise ValueError(f"Höchstens {MAX_ZEILEN} Zeilen.")
+    if any(s not in STUFEN for s in stufen):
+        raise ValueError(f"Schriftstufe muss eine von {', '.join(STUFEN)} sein.")
+    rot = pruefe_rot(zeilen, medium, rote_zeilen, rahmen_rot)
+    if (rot or rahmen_rot) and not quer:
+        raise ValueError("Rot gibt es nur bei Etiketten mit Text quer (Niimbot).")
+    zeilen = [ersetze_platzhalter(z) for z in zeilen]
+    rolle, lauf = mm_zu_px(medium.breite_mm), mm_zu_px(laenge_mm)
+    b, h = (kreis, kreis) if kreis else (rolle, lauf) if quer else (lauf, rolle)
+    x0, x1, qr_px, innen = RAND_PX, b - RAND_PX, 0, kreis - 2 * RAND_PX if kreis else None
+    if qr_text:
+        if kreis:   # Code und Text bleiben im Quadrat, das in den Kreis passt
+            x0, x1, innen = (kreis - rolle) // 2 + RAND_PX, (kreis + rolle) // 2 - RAND_PX, None
+        qr_px = int((x1 - x0) * 0.5) if kreis else min(h - 2 * RAND_PX, mm_zu_px(15))
+        qr_x, x0 = x0, x0 + qr_px + RAND_PX
+    symbol = grafik.einzelsymbol(zeilen)
+    if not qr_text and (symbol and not grau or grau and not zeilen):   # nur ein Symbol oder Bild: formatfuellend
+        return _allein(symbol, grau, stufen[0] if symbol else bild_groesse, (b, h), kreis, rahmen or rahmen_rot,
+                       rahmen_rot, bool(rot), schrift, ziel, quer, rolle, lauf, laenge_mm)
+    links_b = links_h = links_x = 0
+    if grau and platz == "links":
+        if kreis:
+            x0, x1, innen = (kreis - rolle) // 2 + RAND_PX, (kreis + rolle) // 2 - RAND_PX, None
+        hoch = (rolle if kreis else h) - 2 * RAND_PX
+        faktor = min((x1 - x0) * BILD_ANTEIL[bild_groesse] / grau.width, hoch / grau.height)
+        links_b, links_h = max(1, int(grau.width * faktor)), max(1, int(grau.height * faktor))
+        links_x, x0 = x0, x0 + links_b + RAND_PX
+    oben = bool(grau) and platz == "oben"
+    if oben:   # Bild als erste "Zeile"
+        zeilen, stufen, rot = ["", *zeilen], [f"bild-{bild_groesse}", *stufen], {i + 1 for i in rot}
+    groessen, voll = satz(zeilen, stufen, x1 - x0, (rolle if kreis else h) - 2 * RAND_PX, innen, schrift, links,
+                          grau.width / grau.height if grau else 0)
+
+    farbig = bool(rot) or rahmen_rot
+    bild = Image.new("RGB", (b, h), (255, 255, 255)) if farbig else Image.new("1", (b, h), 1)
+    d = ImageDraw.Draw(bild)
+    d.fontmode = "1"
+    schwarz = (0, 0, 0) if farbig else 0
+    if qr_text:
+        import qrcode
+        q = qrcode.make(qr_text, border=1).convert("1").resize((qr_px, qr_px), Image.NEAREST)
+        bild.paste(q.convert(bild.mode), (qr_x, (h - qr_px) // 2))
+    if links_b:
+        bild.paste(grafik.schwarzweiss(grau, links_b, links_h).convert(bild.mode), (links_x, (h - links_h) // 2))
+    y = (h - sum(groessen) - STUFEN_ABSTAND * sum(groessen[:-1])) / 2
+    mitte = (x0 + x1) / 2
+    bildmitte = mitte
+    if links:
+        mitte -= max(grafik.breite(z, _schrift(g, schrift)) for z, g in zip(zeilen, groessen)) / 2
+    for i, (z, g) in enumerate(zip(zeilen, groessen)):
+        if oben and i == 0:
+            bb = max(1, int(g * grau.width / grau.height))
+            bild.paste(grafik.schwarzweiss(grau, bb, g).convert(bild.mode), (int(bildmitte - bb / 2), int(y)))
+        else:
+            grafik.zeichne(d, (mitte, y + g / 2), z, _schrift(g, schrift), ROT if i in rot else schwarz, "lm" if links else "mm")
+        y += g * (1 + STUFEN_ABSTAND)
+    if (rahmen or rahmen_rot) and not kreis:
+        d.rectangle((3, 3, b - 4, h - 4), outline=ROT if rahmen_rot else schwarz, width=4)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    bild.save(ziel)
+    (bild if quer else bild.rotate(90, expand=True)).save(druckdatei(ziel))
+    if oben:
+        groessen, voll = groessen[1:], [i - 1 for i in voll]
+    return Layout(rolle, lauf, min(groessen, default=0), float(laenge_mm), qr_px, quer, tuple(groessen), tuple(voll))
 
 
 def druckdatei(vorschau: Path) -> Path:

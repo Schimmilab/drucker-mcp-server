@@ -18,6 +18,7 @@ import os
 import struct
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
@@ -42,6 +43,7 @@ ROLLEN: dict[str, tuple[float, float, bool]] = {
 # Weitere über DRUCKER_NIIMBOT_ROLLEN mit " rund", z. B. {"12345678": "40x40 rot rund"}.
 RUND: set[str] = {"6978642801061"}
 KREIS_RAND_MM = 2.0
+MIN_BREITE_MM = 20
 
 
 # ── Pakete ────────────────────────────────────────────────────────────────────
@@ -114,23 +116,73 @@ def rolle_aus_rfid(daten: bytes) -> Rolle:
     return Rolle(barcode, serie, gesamt, verbraucht, art)
 
 
+class UnbekannteRolle(ValueError):
+    def __init__(self, barcode: str):
+        self.barcode = barcode
+        super().__init__(f"Rolle {barcode} ist unbekannt: Größe steht nicht im RFID-Tag. In der Etiketten-App anlegen oder in "
+                         f"DRUCKER_NIIMBOT_ROLLEN eintragen, z. B. {{\"{barcode}\": \"50x30\"}} "
+                         "(mit \" rot\" für Rot/Schwarz-Rollen, \" rund\" für runde).")
+
+
+def rollen_datei() -> Path:
+    """Selbst angelegte Rollen. App und MCP-Server lesen dieselbe Datei."""
+    return Path(os.environ.get("DRUCKER_NIIMBOT_ROLLEN_DATEI") or Path.home() / ".config/drucker-mcp/niimbot-rollen.json")
+
+
+def rollen_aus_datei() -> dict[str, str]:
+    p = rollen_datei()
+    if not p.is_file():
+        return {}
+    try:
+        return {str(k): str(v) for k, v in json.loads(p.read_text(encoding="utf-8")).items()}
+    except (ValueError, AttributeError) as e:
+        raise ValueError(f"Die Datei mit den eigenen Rollen ist beschädigt: {p}") from e
+
+
+def rolle_anlegen(barcode: str, breite: float, laenge: float, rot: bool, rund: bool) -> str:
+    """Neue Rolle dauerhaft merken (oder eine selbst angelegte ändern). Eingebaute Rollen bleiben, wie sie sind."""
+    if not str(barcode).isdigit():
+        raise ValueError("Die Artikelnummer der Rolle fehlt.")
+    if barcode in ROLLEN:
+        raise ValueError("Diese Rolle ist schon eingebaut.")
+    laenge = breite if rund else laenge
+    if not MIN_BREITE_MM <= breite <= 50:
+        raise ValueError(f"Die Breite muss zwischen {MIN_BREITE_MM} und 50 mm liegen.")
+    if not 10 <= laenge <= 100:
+        raise ValueError("Die Höhe muss zwischen 10 und 100 mm liegen.")
+    wert = f"{breite:g}x{laenge:g}" + (" rot" if rot else "") + (" rund" if rund else "")
+    alle, p = rollen_aus_datei() | {barcode: wert}, rollen_datei()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    neu = p.with_suffix(".neu")
+    neu.write_text(json.dumps(alle, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(neu, p)
+    return wert
+
+
+def _eigene() -> dict[str, str]:
+    """Rollen aus der Datei und aus DRUCKER_NIIMBOT_ROLLEN; die Umgebungsvariable gewinnt."""
+    roh = os.environ.get("DRUCKER_NIIMBOT_ROLLEN", "").strip()
+    return rollen_aus_datei() | ({str(k): str(v) for k, v in json.loads(roh).items()} if roh else {})
+
+
+def nutz_px(breite_mm: float) -> int:
+    """Bedruckbare Breite einer rechteckigen Rolle. 50 mm = ganzer Kopf (geprüft), schmalere mit demselben Seitenrand."""
+    return KOPF_PX - round((50 - breite_mm) / 25.4 * DPI)
+
+
 def rollen_tabelle() -> dict[str, tuple[float, float, bool]]:
     tab = dict(ROLLEN)
-    roh = os.environ.get("DRUCKER_NIIMBOT_ROLLEN", "").strip()
-    if roh:
-        for code, wert in json.loads(roh).items():
-            teile = str(wert).lower().split()
-            b, _, l = teile[0].partition("x")
-            tab[str(code)] = (float(b), float(l), "rot" in teile[1:])
+    for code, wert in _eigene().items():
+        teile = wert.lower().split()
+        b, _, l = teile[0].partition("x")
+        tab[code] = (float(b), float(l), "rot" in teile[1:])
     return tab
 
 
 def ist_rund(barcode: str) -> bool:
-    roh = os.environ.get("DRUCKER_NIIMBOT_ROLLEN", "").strip()
-    if roh:
-        wert = json.loads(roh).get(barcode)
-        if wert is not None:
-            return "rund" in str(wert).lower().split()[1:]
+    wert = _eigene().get(barcode)
+    if wert is not None:
+        return "rund" in wert.lower().split()[1:]
     return barcode in RUND
 
 
@@ -142,9 +194,7 @@ def kreis_px(breite_mm: float) -> int:
 def format_der_rolle(rolle: Rolle) -> tuple[float, float, bool]:
     tab = rollen_tabelle()
     if rolle.barcode not in tab:
-        raise ValueError(f"Rolle {rolle.barcode} ist unbekannt: Größe steht nicht im RFID-Tag. "
-                         f"In DRUCKER_NIIMBOT_ROLLEN eintragen, z. B. {{\"{rolle.barcode}\": \"50x30\"}} "
-                         "(mit \" rot\" für Rot/Schwarz-Rollen).")
+        raise UnbekannteRolle(rolle.barcode)
     return tab[rolle.barcode]
 
 
@@ -216,10 +266,10 @@ def druckbild(etikett: Image.Image, laenge_mm: float, kreis: int | None = None,
             x0, y0 = (KOPF_PX - kreis) // 2, (voll - kreis) // 2
             ImageDraw.Draw(bild).ellipse((x0, y0, x0 + kreis - 1, y0 + kreis - 1), outline=kreis_farbe, width=6)
         return bild
-    if etikett.width != KOPF_PX or etikett.height > voll - RAND_LAENGS_PX:
+    if etikett.width > KOPF_PX or etikett.height > voll - RAND_LAENGS_PX:
         raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - RAND_LAENGS_PX} px")
     bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
-    bild.paste(etikett.convert("RGB"), (0, RAND_OBEN_PX))
+    bild.paste(etikett.convert("RGB"), ((KOPF_PX - etikett.width) // 2, RAND_OBEN_PX))
     return bild
 
 

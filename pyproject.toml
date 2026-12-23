@@ -16,6 +16,9 @@ dependencies = [
     "zeroconf==0.151.5",
 ]
 
+[project.optional-dependencies]
+numbers = ["numbers-parser==4.23.2"]   # Serienetiketten direkt aus Numbers-Dateien
+
 [project.scripts]
 drucker-mcp = "drucker_mcp.server:main"
 drucker-app-dienst = "drucker_mcp.app_dienst:main"

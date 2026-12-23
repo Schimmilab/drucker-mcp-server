@@ -209,10 +209,46 @@ def test_runde_rolle_ohne_rahmen_kein_kreis(monkeypatch, tmp_path: Path):
     assert bild.getpixel((280, 24)) == (255, 255, 255) and bild.getpixel((280, 26)) == (255, 255, 255)
 
 
-def test_schmale_eckige_rolle_bleibt_abgelehnt(monkeypatch):
-    monkeypatch.setenv("DRUCKER_NIIMBOT_ROLLEN", '{"999": "40x30"}')
+def test_schmale_eckige_rolle_mittig_unter_dem_kopf(monkeypatch, tmp_path):
+    monkeypatch.setenv("DRUCKER_NIIMBOT_ROLLEN", '{"999": "40x30", "998": "15x30"}')
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: niimbot.Rolle("999", "S", 1, 0, 1))
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, _, ziel = server._vorschau(["Test"], None, None, True, "gross", drucker="niimbot")
+    bild = Image.open(logik.druckdatei(ziel)).convert("L")
+    assert bild.size == (560, 354)                 # Kopfbreite × 30 mm
+    x0, y0, x1, y1 = bild.point(lambda p: 255 if p < 128 else 0).getbbox()
+    assert abs((x0 + x1) / 2 - 280) <= 1 and x1 - x0 < 40 / 25.4 * 300 - 12 and y0 >= 12 and y1 <= 354 - 24
+    assert Image.open(ziel).width < 480            # Vorschau zeigt nur das Etikett
+    with pytest.raises(ValueError, match="15 mm"):
+        server._niimbot_medium(niimbot.Rolle("998", "S", 1, 0, 1))
+
+
+def test_neue_rolle_anlegen_und_wiederfinden(tmp_path):
+    neu = niimbot.Rolle("777", "S", 1, 0, 1)
+    with pytest.raises(niimbot.UnbekannteRolle, match="777"):
+        server._niimbot_medium(neu)
+    niimbot.rolle_anlegen("777", 40, 99, True, True)
+    assert niimbot.format_der_rolle(neu) == (40, 40, True) and niimbot.ist_rund("777")
+    niimbot.rolle_anlegen("776", 50, 80, False, False)
+    niimbot.rolle_anlegen("777", 30, 20, False, False)   # korrigieren
+    assert niimbot.format_der_rolle(neu) == (30, 20, False) and not niimbot.ist_rund("777")
+    assert set(niimbot.rollen_aus_datei()) == {"776", "777"}
+
+
+@pytest.mark.parametrize("werte", [("", 50, 30), ("abc", 50, 30), ("5", 60, 30), ("5", 10, 30), ("5", 50, 5), ("5", 50, 200), ("10262260", 40, 30)])
+def test_unsinnige_rolle_wird_nicht_gespeichert(werte):
     with pytest.raises(ValueError):
-        server._niimbot_medium(niimbot.Rolle("999", "S", 1, 0, 1))
+        niimbot.rolle_anlegen(*werte, False, False)
+    assert not niimbot.rollen_datei().exists()
+
+
+def test_beschaedigte_rollendatei_wird_gemeldet_und_nicht_ueberschrieben():
+    p = niimbot.rollen_datei()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{kaputt")
+    with pytest.raises(ValueError, match="beschädigt"):
+        niimbot.rolle_anlegen("5", 50, 30, False, False)
+    assert p.read_text() == "{kaputt"
 
 
 # ── Kopien: EIN Auftrag, der Drucker zählt (Anlass 21.12.2026: 2. Auftrag → 0x03 ohne Antwort) ──
