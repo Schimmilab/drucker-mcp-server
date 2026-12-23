@@ -6,6 +6,7 @@
 - **Symbole und Bilder auf Etiketten.** Emojis stehen direkt in den Zeilen und werden einfarbig gedruckt (Noto Emoji, SIL OFL 1.1). `etikett_vorschau` und `etikett_drucken` nehmen `bild` (PNG, JPG; auf dem Mac auch HEIC, PDF, SVG), `bild_platz` und `bild_groesse`. Zeichnungen per Schwelle, Fotos gerastert. Zeichen, die keine Schrift kennt, werden abgelehnt.
 - **App-Dienst:** Schriftstufe je Zeile, linksbündig, Vorlagen speichern, ändern, entfernen, exportieren und importieren, Serien aus CSV oder Numbers (Zusatz `numbers`).
 - **Formatfüllend:** Ein Symbol oder Bild allein füllt das Etikett, auf runden Rollen bis zum Rand des Druckkreises. Mit Text zusammen richtet sich ein Symbol nach seiner Form statt nach dem Schriftkasten und wird größer.
+- **Makros im App-Dienst:** `{datum}`, `{datum lang}`, `{tag}`, `{monat}`, `{kw}`, `{jahr}`, `{uhrzeit}` (Datum mit `+Tage`) und `{nr}` als laufende Nummer über die Kopien. Sie werden erst bei Vorschau und Druck ausgefüllt, der Chat lässt sie stehen.
 - **Neue Niimbot-Rollen** lassen sich über den App-Dienst anlegen (`rolle_anlegen`) und stehen in einer Datei, die auch der MCP-Server liest. Rechteckige Rollen jetzt ab 20 mm Breite (bisher nur 50 mm; schmalere noch nicht am Gerät geprüft).
 
 ## 0.3.1 (2026-12-21)

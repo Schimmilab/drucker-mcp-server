@@ -7,6 +7,8 @@ import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
+from drucker_mcp import makros
+
 MAX_DATENSAETZE = 500
 
 
@@ -65,7 +67,7 @@ def lies(roh: bytes, dateiname: str = "") -> dict:
     spalten: list[str] = []
     for i in range(breite):
         name = (zeilen[0][i] if i < len(zeilen[0]) else "").replace("{", "").replace("}", "").strip() or f"Spalte {i + 1}"
-        if name.lower().startswith("datum"):   # {datum} ist schon das heutige Datum
+        if name.lower().startswith("datum") or makros.ist_makro(name):   # {datum}, {nr} … sind schon Makros
             name = f"Tabelle {name}"
         n, basis = 2, name
         while name in spalten:

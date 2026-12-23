@@ -16,10 +16,10 @@ import subprocess
 import sys
 import tempfile
 import threading
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
-from drucker_mcp import grafik, logik, niimbot, server, tabelle
+from drucker_mcp import grafik, logik, makros, niimbot, server, tabelle
 
 STANDARD_HOEHE = 22      # mm, Endlosrolle quer
 MAX_CHAT_ZEICHEN = 2000
@@ -60,13 +60,6 @@ def kurztext(medium: logik.Medium) -> str:
     return f"{medium.breite_mm:g} mm endlos" if medium.endlos else f"{medium.breite_mm:g} × {medium.laenge_mm:g} mm"
 
 
-def platzhalter(zeile: str, heute: date | None = None) -> str:
-    """{datum} -> 23.12.26, {datum+90} -> heute + 90 Tage. Kurz, damit es auf kleine Etiketten passt."""
-    heute = heute or date.today()
-    return re.sub(r"\{datum(?:\+(\d{1,4}))?\}",
-                  lambda m: (heute + timedelta(days=int(m[1] or 0))).strftime("%d.%m.%y"), zeile)
-
-
 def fuelle(zeile: str, werte: dict) -> str:
     """{Spalte} durch den Wert aus der Tabelle ersetzen. Unbekannte Spalte -> Fehler statt Klammern auf dem Etikett."""
     def wert(m: re.Match) -> str:
@@ -77,18 +70,22 @@ def fuelle(zeile: str, werte: dict) -> str:
 
 
 def spalten_in(roh: dict) -> list[str]:
-    """Tabellenspalten, die ein Etikett verwendet ({datum} zaehlt nicht)."""
+    """Tabellenspalten, die ein Etikett verwendet (Makros wie {datum} zaehlen nicht)."""
     text = "\n".join([*(roh.get("zeilen") or []), str(roh.get("qr") or "")])
-    return list(dict.fromkeys(re.findall(r"\{([^{}\n]+)\}", platzhalter(text))))
+    return list(dict.fromkeys(re.findall(r"\{([^{}\n]+)\}", makros.fuelle_aus(text))))
 
 
-def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False) -> dict:
+def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False, nr: int = 1) -> dict:
     """Eingaben pruefen und auf die bekannten Felder begrenzen. Wirft ValueError bei Unsinn.
-    werte: Datensatz einer Serie. vorlage: Platzhalter stehen lassen (zum Speichern)."""
+    werte: Datensatz einer Serie. vorlage: Platzhalter stehen lassen (zum Speichern). nr: Wert von {nr}."""
     zeilen = roh.get("zeilen") or []
     if not isinstance(zeilen, list) or not all(isinstance(z, str) for z in zeilen):
         raise ValueError("zeilen muss eine Liste von Texten sein.")
-    fertig = (lambda z: z) if vorlage else platzhalter if werte is None else lambda z: fuelle(platzhalter(z), werte)
+    def fertig(z: str) -> str:
+        if vorlage:
+            return z
+        z = makros.fuelle_aus(z, nr=nr)
+        return z if werte is None else fuelle(z, werte)
     alle = [fertig(z.strip()).strip()[:200] for z in zeilen]
     rot_an = {int(n) for n in (roh.get("rote_zeilen") or [])}
     # Leere Zeilen fallen weg; Rot und Schriftstufe wandern mit ihrer Zeile mit.
@@ -340,14 +337,18 @@ def op_serie_pruefen(a: dict) -> dict:
     m, fehler = _medium(a["drucker"]), []
     for nr, werte in a["datensaetze"]:
         try:
-            _bild(a["drucker"], etikett(a["etikett"], werte), m)
+            _bild(a["drucker"], etikett(a["etikett"], werte, nr=nr), m)
         except ValueError as f:
             fehler.append({"nr": nr, "text": str(f)})
     return {"fehler": fehler}
 
 
+def op_makros(a: dict) -> dict:
+    return {"makros": makros.liste(min(9999, max(0, int(a.get("plus") or 0))))}
+
+
 def op_vorschau(a: dict) -> dict:
-    return _bild(a["drucker"], etikett(a["etikett"], a.get("werte")), _medium(a["drucker"]))
+    return _bild(a["drucker"], etikett(a["etikett"], a.get("werte"), nr=int(a.get("nr") or 1)), _medium(a["drucker"]))
 
 
 def op_drucken(a: dict) -> dict:
@@ -355,14 +356,26 @@ def op_drucken(a: dict) -> dict:
     d, kopien = server._pruefe_drucker(a.get("drucker", "")), int(a.get("kopien", 0))
     if not 1 <= kopien <= 20:
         raise ValueError("Anzahl muss zwischen 1 und 20 liegen.")
-    e = etikett(a["etikett"], a.get("werte"))
+    start, werte = int(a.get("nr") or 1), a.get("werte")
+    e = etikett(a["etikett"], werte, nr=start)
+    # {nr} zaehlt ueber die Kopien; in einer Serie ist es die Nummer des Datensatzes, Kopien bleiben dann gleich.
+    einzeln = kopien > 1 and werte is None and makros.zaehlt("\n".join([*a["etikett"]["zeilen"], str(a["etikett"].get("qr") or "")]))
+    alle = [etikett(a["etikett"], nr=start + i) for i in range(kopien)] if einzeln else [e]
     with _geraet[d]:
         m = server._medium_fuer(d)
         if m.roh != a.get("roh"):
             _medien[d] = m
             raise RuntimeError(f"Rolle gewechselt: Jetzt liegt {kurztext(m)} ein. Nichts gedruckt, bitte Vorschau prüfen.")
-        with _render:
-            text = server._drucken(kopien=kopien, drucker=d, medium=m, **_parameter(e, m))
+        if einzeln:
+            _bild(d, alle[-1], m)   # laengste Nummer passt nicht -> gar nicht erst anfangen
+        for i, x in enumerate(alle):
+            try:
+                with _render:
+                    text = server._drucken(kopien=1 if einzeln else kopien, drucker=d, medium=m, **_parameter(x, m))
+            except Exception as f:
+                if i:
+                    raise RuntimeError(f"{i} von {kopien} gedruckt, dann: {f}") from f
+                raise
     return {"text": text.splitlines()[0]}
 
 
@@ -382,14 +395,17 @@ ANWEISUNG = """Du gestaltest kleine Etiketten in einer Etiketten-App. Du bekomms
 und gibst immer den vollständigen neuen Entwurf zurück.
 Regeln:
 - Genau ein Entwurf. 1 bis 4 kurze Zeilen, keine Romane. Erste Zeile = worum es geht.
-- Keine Platzhalter in geschweiften Klammern (Ausnahme: serienspalten). Umlaute richtig schreiben.
+- Geschweifte Klammern nur für serienspalten und Makros. Makros füllt die App beim Drucken aus: {datum} = Druckdatum, {datum+30} =
+  30 Tage später, {datum lang}, {tag} = Wochentag, {monat}, {kw}, {jahr}, {uhrzeit}, {nr} = laufende Nummer 1, 2, 3 …
+  Nur verwenden, wenn der Wunsch das verlangt ("immer das aktuelle Datum", "Druckdatum", "durchnummerieren").
+  Vorhandene unverändert behalten. Umlaute richtig schreiben.
 - Smileys, Symbole und Piktogramme gehen: als Emoji direkt in den Text schreiben, sie werden einfarbig gedruckt. Nur einsetzen,
   wenn der Wunsch eins verlangt ("Smiley", "Herz", "mit Chili drauf"), sonst nie ungefragt. Soll es groß sein, als eigene Zeile
   mit "gross". Ein Symbol ganz allein (genau eine Zeile, sonst nichts) füllt das ganze Etikett: so machen bei
   "formatfüllend", "nur ein Smiley" oder "so groß wie möglich". Vorhandene behalten.
 - "hat_bild": Auf dem Etikett liegt ein eigenes Bild, es bleibt von selbst erhalten. Eigene Bilder oder Logos kannst du nicht
   erzeugen; dafür in "antwort" auf den Knopf "Bild" hinweisen.
-- Datum immer ausgerechnet als TT.MM.JJ. Nur hinschreiben, wenn der Wunsch ein Datum nennt oder nahelegt.
+- Datum sonst ausgerechnet als TT.MM.JJ. Nur hinschreiben, wenn der Wunsch ein Datum nennt oder nahelegt.
 - Nichts dazuerfinden (Mengen, Haltbarkeit, Orte). Fehlt etwas Wichtiges, Entwurf ohne es machen und in "antwort" nachfragen.
 - Bei Änderungswünschen nur das Gewünschte ändern, alles andere unverändert lassen.
 - groessen: je Zeile "klein", "mittel" oder "gross", gleiche Anzahl wie zeilen. Standard ist "mittel"; die App macht jede
@@ -432,7 +448,9 @@ def chat_ergebnis(d: dict, medium: logik.Medium, serie: bool = False, vorher: di
     bild = {k: w for k, w in (vorher or {}).items() if k.startswith("bild")}   # das Bild fasst die KI nicht an
     if qr and bild.get("bild"):
         bild = {}   # QR-Code gewuenscht: beides zusammen passt nicht
-    e = etikett({**d, "qr": qr, **bild}, vorlage=serie)
+    e = etikett({**d, "qr": qr, **bild}, vorlage=True)   # Makros bleiben stehen, gefuellt wird beim Drucken
+    if not serie and (offen := spalten_in(e)):
+        raise ValueError(f"{{{offen[0]}}} kennt die App nicht.")
     if not medium.zweifarbig:
         e |= {"rote_zeilen": [], "rahmen_rot": False}
     return {"antwort": str(d["antwort"]).strip()[:600], "etikett": e, "anzahl": min(20, max(1, int(d["anzahl"])))}
@@ -462,7 +480,7 @@ def op_chat(a: dict) -> dict:
     return aus
 
 
-OPS = {"liste": op_liste, "rolle": op_rolle, "rolle_anlegen": op_rolle_anlegen, "vorlagen": op_vorlagen, "vorschau": op_vorschau, "bild": op_bild,
+OPS = {"liste": op_liste, "rolle": op_rolle, "rolle_anlegen": op_rolle_anlegen, "vorlagen": op_vorlagen, "vorschau": op_vorschau, "makros": op_makros, "bild": op_bild,
        "drucken": op_drucken, "chat": op_chat, "vorlage_speichern": op_vorlage_speichern,
        "vorlage_loeschen": op_vorlage_loeschen, "vorlage_zurueck": op_vorlage_zurueck,
        "vorlagen_export": op_vorlagen_export, "vorlagen_import": op_vorlagen_import,

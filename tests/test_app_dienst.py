@@ -1,11 +1,11 @@
 """App-Dienst: Muss-rot-Faelle zuerst. Kein Test spricht mit einem Drucker."""
 import json
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
 from drucker_mcp import app_dienst as ad
-from drucker_mcp import logik, server
+from drucker_mcp import logik, makros, server
 
 ENDLOS = logik.Medium(38, None, "roll_current_38x0mm")
 FEST = logik.medium_aus_brother_ql("62x29")
@@ -80,7 +80,7 @@ def test_leere_zeile_verschiebt_rot_nicht():
 
 
 def test_platzhalter():
-    assert ad.platzhalter("{datum} bis {datum+90}", date(2026, 12, 23)) == "23.12.26 bis 23.03.27"
+    assert makros.fuelle_aus("{datum} bis {datum+90}", date(2026, 12, 23)) == "23.12.26 bis 23.03.27"
 
 
 def test_chat_behaelt_emoji_und_filtert_rot():
@@ -382,3 +382,49 @@ def test_symbol_mit_text_bleibt_im_kreis_und_wird_gross(tmp_path, zeilen, stufen
     assert all(px[x, y] > 128 or (x + .5 - r) ** 2 + (y + .5 - r) ** 2 <= r * r for x in range(KREIS) for y in range(KREIS))
     if not links and stufen[0] == "gross" and len(zeilen) == 2:
         assert lay.zeilen_px[0] > 0.45 * KREIS and lay.zeilen_px[1] >= 20   # DejaVu (Linux) läuft breiter als Arial: 21 statt 25 px
+
+
+def test_makros_werte():
+    t = datetime(2026, 12, 23, 16, 5)
+    f = lambda z, **k: makros.fuelle_aus(z, t, **k)
+    assert f("{datum lang} {tag} {kw}") == "23.12.2026 Mittwoch KW 52" and f("{monat} {jahr} {uhrzeit}") == "Dezember 2026 2026 16:05"
+    assert f("{tag+1} {monat+30} {kw+14}") == "Donnerstag Januar 2027 KW 1" and f("{nr}/{nr+10}", nr=3) == "3/13"
+    assert f("{Name} {nrx} {datum-1}") == "{Name} {nrx} {datum-1}"   # Spalten und Unbekanntes bleiben
+    assert {m["code"] for m in makros.liste(7)} >= {"{datum+7}", "{datum lang+7}", "{nr}", "{uhrzeit}"}
+    assert ad.spalten_in({"zeilen": [m["code"] for m in makros.liste(7)] + ["{Name}"]}) == ["Name"]
+
+
+def test_nr_zaehlt_ueber_kopien(geraete, monkeypatch):
+    texte = []
+    echt = server._drucken
+    monkeypatch.setattr(server, "_drucken", lambda **k: texte.append((k["zeilen"], k["kopien"])) or echt(**k))
+    assert frage(op="drucken", drucker="haupt", etikett={"zeilen": ["Box {nr+4}"]}, kopien=3, roh=ENDLOS.roh)["ok"]
+    assert texte == [(["Box 5"], 1), (["Box 6"], 1), (["Box 7"], 1)] and len(geraete) == 3
+    texte.clear()
+    assert frage(op="drucken", drucker="haupt", etikett={"zeilen": ["{nr} {Name}"]}, werte={"Name": "A"}, nr=8, kopien=2, roh=ENDLOS.roh)["ok"]
+    assert texte == [(["8 A"], 2)]   # Serie: Nummer des Datensatzes, Kopien gleich
+
+
+def test_nr_fehler_mittendrin_nennt_den_stand(geraete, monkeypatch):
+    n = []
+
+    def druck(**k):
+        n.append(1)
+        if len(n) == 2:
+            raise RuntimeError("Rolle leer")
+        return "ok"
+    monkeypatch.setattr(server, "_drucken", druck)
+    r = frage(op="drucken", drucker="haupt", etikett={"zeilen": ["{nr}"]}, kopien=3, roh=ENDLOS.roh)
+    assert not r["ok"] and "1 von 3 gedruckt" in r["fehler"] and len(n) == 2
+
+
+def test_chat_behaelt_makros_lehnt_unbekanntes_ab():
+    d = {"antwort": "ok", "zeilen": ["Kraut", "{datum}"], "qr": "", "anzahl": 1}
+    assert ad.chat_ergebnis(d, ENDLOS)["etikett"]["zeilen"] == ["Kraut", "{datum}"]
+    with pytest.raises(ValueError):
+        ad.chat_ergebnis({**d, "zeilen": ["{Quatsch}"]}, ENDLOS)
+
+
+def test_tabellenspalte_heisst_nicht_wie_ein_makro():
+    from drucker_mcp import tabelle
+    assert tabelle.lies(b"nr;Monat;tag\n1;Mai;x\n", "a.csv")["spalten"] == ["Tabelle nr", "Monat", "Tabelle tag"]
