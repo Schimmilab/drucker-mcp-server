@@ -1,6 +1,6 @@
 # Changelog
 
-## Unveröffentlicht
+## 0.4.0 (2026-12-23)
 
 - **Dienst für eine Etiketten-App** (`drucker-app-dienst`): JSON-Zeilen über stdin/stdout, kein Netzwerk-Port. Rolle lesen, Vorlagen, Live-Vorschau, Drucken und Entwürfe per Claude Code. Der Chat hat keine Werkzeuge und kann nicht drucken. Weicht die Rolle beim Druck von der Vorschau ab, wird nichts gedruckt.
 - **Symbole und Bilder auf Etiketten.** Emojis stehen direkt in den Zeilen und werden einfarbig gedruckt (Noto Emoji, SIL OFL 1.1). `etikett_vorschau` und `etikett_drucken` nehmen `bild` (PNG, JPG; auf dem Mac auch HEIC, PDF, SVG), `bild_platz` und `bild_groesse`. Zeichnungen per Schwelle, Fotos gerastert. Zeichen, die keine Schrift kennt, werden abgelehnt.

@@ -11,6 +11,8 @@ Vor jedem Etikettendruck fragt der Server den Drucker per IPP, welche Rolle eing
 
 Die Schriftgröße wählt man über `groesse`: `klein` (~4 mm), `mittel` (~7 mm, Standard) oder `gross` (füllt die Rollenbreite). Auf einer Endlosrolle legt sie damit auch die Länge fest. Mit `laenge_mm` gibt man stattdessen eine feste Länge vor, die Schrift passt sich dann an. Mit `quer=true` läuft der Text quer zur Rolle; `laenge_mm` ist dann die Höhe des Etiketts. So entstehen kurze Etiketten wie 25 × 38 mm für schmale Klebeflächen (z. B. Steckdosen), ohne Nachschneiden. Ein QR-Code wächst mit dem Text, ist aber nie kleiner als 15 mm. In jeder Zeile wird `{datum}` durch das heutige Datum ersetzt.
 
+**Symbole und Bilder (ab 0.4.0):** Emojis stehen direkt in den Zeilen und werden einfarbig gedruckt. `bild` nimmt eine PNG- oder JPG-Datei (auf dem Mac auch HEIC, PDF und SVG), `bild_platz` und `bild_groesse` legen Lage und Größe fest. Zeichnungen werden schwarz-weiß umgesetzt, Fotos gerastert. Ein Symbol oder Bild allein füllt das ganze Etikett, auch auf runden Rollen.
+
 ## Werkzeuge
 
 | Tool | Wirkung |
@@ -18,7 +20,7 @@ Die Schriftgröße wählt man über `groesse`: `klein` (~4 mm), `mittel` (~7 mm,
 | `drucker_liste` | alle CUPS-Drucker mit Status, beim Etikettendrucker die eingelegte Rolle |
 | `etikett_rolle` | liest die eingelegte Rolle (Breite, endlos/vorgestanzt) |
 | `etikett_vorschau` | rendert das Etikett als PNG, **ohne zu drucken** |
-| `etikett_drucken` | druckt 1–20 Kopien; Zeilen, Größe, optional feste Länge, QR-Code und Rahmen |
+| `etikett_drucken` | druckt 1–20 Kopien; Zeilen, Größe, optional feste Länge, QR-Code, Bild und Rahmen |
 | `datei_drucken` | PDF/Markdown/HTML, Farbe oder SW, Duplex, Seitenbereich, Kopien; Markdown/HTML wird per Chrome headless zu A4-PDF. Über 20 Druckseiten (Seiten × Kopien) nur mit `bestaetigt=True` |
 | `druckauftraege` | offene Aufträge (z. B. wenn ein Drucker aus ist) |
 | `druckauftrag_abbrechen` | offenen Auftrag abbrechen |
@@ -82,7 +84,22 @@ Niimbot-Drucker (am **B2 Pro** erprobt) sprechen über das USB-Kabel dasselbe se
 - **Rot/Schwarz:** auf Rot/Schwarz-Rollen `rote_zeilen=[2]` (Zeilennummern ab 1) und `rahmen_rot=True`. Auf einer einfarbigen Rolle wird Rot abgelehnt.
 - **Layout:** Text quer über die 50 mm, Druckbreite 560 Punkte bei 300 dpi, 1 mm Rand oben und 2 mm unten (am Gerät gemessen: unten druckt der B2 Pro die letzten ~1,4 mm nicht). Die Vorschau zeigt genau das Druckbild.
 - Vor dem Druck wird die Rolle erneut gelesen; wurde sie seit der Vorschau gewechselt, wird nicht gedruckt.
-- ⚠️ Der Zähler im Tag zählt Druckaufträge, nicht Etiketten.
+- Der Zähler im Tag zählt gedruckte Etiketten.
+
+## Dienst für eine Etiketten-App (ab 0.4.0)
+
+`drucker-app-dienst` ist die Grundlage für eine eigene Oberfläche. Er nutzt dieselben Drucker und dasselbe Layout wie der MCP-Server, liest JSON-Zeilen von stdin und schreibt JSON-Zeilen nach stdout. Er öffnet keinen Netzwerk-Port und endet mit der App. Eine Oberfläche liegt diesem Repo nicht bei.
+
+```
+echo '{"id": 1, "op": "liste"}' | uv run drucker-app-dienst --vorlagen vorlagen.json
+```
+
+- **Aktionen:** Drucker und Rolle lesen, Live-Vorschau, Drucken, Vorlagen verwalten und tauschen, Serien aus CSV oder Numbers, Makros, neue Niimbot-Rollen anlegen, Entwürfe per Chat. Alle Namen stehen in `OPS` in `app_dienst.py`.
+- **Layout:** Schriftstufe je Zeile, linksbündig, Hoch- und Querformat und automatische Länge auf Endlosrollen.
+- **Makros:** `{datum}`, `{datum+30}`, `{datum lang}`, `{tag}`, `{monat}`, `{kw}`, `{jahr}`, `{uhrzeit}` und `{nr}` (laufende Nummer). Sie werden bei jedem Druck neu ausgefüllt und bleiben in Vorlagen stehen. Im MCP-Server selbst gibt es nur `{datum}`.
+- **Sicherheit:** Gedruckt wird nur bei `op="drucken"`. Die Rolle wird direkt davor neu gelesen; weicht sie von der Vorschau ab, wird nichts gedruckt. Der Chat hat keine Werkzeuge und kann nicht drucken.
+- **Einstellungen:** die `DRUCKER_*`-Variablen von oben. Sind keine gesetzt, übernimmt der Dienst sie aus dem Eintrag `drucker` in `~/.claude.json`.
+- **Optional:** Der Chat braucht ein installiertes Claude Code (`claude` im Pfad oder `CLAUDE_CLI`). Numbers-Dateien brauchen den Zusatz `numbers` (`uv sync --extra numbers`).
 
 ## Warum IPP und nicht der Brother-Rasterstatus
 
@@ -92,4 +109,4 @@ Kein Docker-Image: Der Server braucht das CUPS des Hosts.
 
 ## Lizenz
 
-MIT
+MIT. Die mitgelieferte Schrift Noto Emoji steht unter der SIL Open Font License 1.1 (`src/drucker_mcp/schrift/OFL.txt`).

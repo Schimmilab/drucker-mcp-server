@@ -492,6 +492,6 @@ def test_automatische_laenge_waechst_mit_text_und_gilt_nur_endlos(tmp_path, monk
         return server._vorschau(drucker=d, medium=medium, **ad._parameter(e, medium))[1].laenge_mm
     assert laenge(["Salz", "1"]) < laenge(["Gewürze", "Regal 2"]) <= laenge(["Gewürzmischung", "Regal 2"])
     assert laenge(["Salz", "1"], groessen=["klein", "klein"]) < laenge(["Salz", "1"])
-    assert laenge(["Ein sehr langer Text, der auf kein Etikett in voller Größe passt"]) == 100
+    assert 95 <= laenge(["Ein sehr langer Text, der auf kein Etikett in voller Größe passt"]) <= 100   # verkleinert auf ganze Schriftgrade, je nach Schrift knapp darunter
     assert laenge(["x"], FEST, "zweit") == FEST.laenge_mm
     assert ad._saeubern({"zeilen": ["x"], "laenge_auto": True}, "n", ["endlos"])["laenge_auto"] is True
