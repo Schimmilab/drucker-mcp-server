@@ -428,3 +428,33 @@ def test_chat_behaelt_makros_lehnt_unbekanntes_ab():
 def test_tabellenspalte_heisst_nicht_wie_ein_makro():
     from drucker_mcp import tabelle
     assert tabelle.lies(b"nr;Monat;tag\n1;Mai;x\n", "a.csv")["spalten"] == ["Tabelle nr", "Monat", "Tabelle tag"]
+
+
+@pytest.mark.parametrize("laenge", [22, 38, 70])
+def test_querformat_dreht_den_text_auf_der_endlosrolle(geraete, monkeypatch, laenge):
+    import base64
+    import io
+    from PIL import Image
+    ad._medien["haupt"] = ENDLOS
+    druck = []
+    monkeypatch.setattr(server.cups, "drucken", lambda q, datei, opt, **k: druck.append((Image.open(datei).convert("L").tobytes(), opt)) or "Q-1")
+    bilder = {}
+    for form in ("", "hoch", "quer"):
+        e = {"zeilen": ["Glas", "2"], "hoehe_mm": laenge, "format": form}
+        r = frage(op="vorschau", drucker="haupt", etikett=e)["daten"]
+        b = bilder[form] = Image.open(io.BytesIO(base64.b64decode(r["png"]))).convert("L")
+        assert r["masse"] == f"38 × {laenge} mm" and b.size == (logik.mm_zu_px(38), logik.mm_zu_px(laenge))
+        assert frage(op="drucken", drucker="haupt", etikett=e, kopien=1, roh=ENDLOS.roh)["ok"]
+        assert druck[-1][0] == b.tobytes()   # die Vorschau zeigt genau das, was aus dem Drucker kommt
+        assert f"PageSize=Custom.38x{laenge}mm" in druck[-1][1]
+    assert bilder[""].tobytes() == bilder["hoch"].tobytes()
+    # quer = der Satz fuer ein liegendes Etikett (Laenge x Rollenbreite), um 90 Grad gedreht
+    liegend = ad.server.AUSGABE / "liegend.png"
+    logik.rendern_stufen(["Glas", "2"], ["mittel"] * 2, ENDLOS, liegend, laenge, False, schrift=ad.os.environ.get("DRUCKER_SCHRIFT"))
+    assert Image.open(liegend).convert("L").rotate(90, expand=True).tobytes() == bilder["quer"].tobytes()
+
+
+def test_format_nur_endlos_und_in_vorlagen():
+    assert ad._parameter(ad.etikett({"zeilen": ["x"], "format": "hoch"}), FEST)["laenge_mm"] is None
+    assert ad._saeubern({"zeilen": ["x"], "format": "hoch"}, "n", ["endlos"])["format"] == "hoch"
+    assert "format" not in ad._saeubern({"zeilen": ["x"], "format": "schraeg"}, "n", ["endlos"])

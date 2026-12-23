@@ -104,13 +104,19 @@ def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False, nr: int
             "groessen": [g for _, _, g in paare], "links": bool(roh.get("links")),
             "rahmen": bool(roh.get("rahmen")), "rahmen_rot": bool(roh.get("rahmen_rot")),
             "qr": fertig(str(roh.get("qr") or "").strip())[:500], "hoehe_mm": hoehe,
+            "format": roh.get("format") if roh.get("format") in ("hoch", "quer") else "",
             "bild": bild, "bild_platz": roh.get("bild_platz") if roh.get("bild_platz") in ("links", "oben") else "auto",
             "bild_groesse": roh.get("bild_groesse") if roh.get("bild_groesse") in logik.STUFEN else "mittel"}
 
 
+def format_von(e: dict) -> str:
+    """Endlosrolle: 'hoch' = Text ueber die Rollenbreite (Standard), 'quer' = um 90 Grad gedreht, entlang des Bandes."""
+    return e.get("format") or "hoch"
+
+
 def _parameter(e: dict, medium: logik.Medium) -> dict:
-    quer = medium.endlos
-    return {"zeilen": e["zeilen"], "laenge_mm": e["hoehe_mm"] if quer else None, "qr": e["qr"], "rahmen": e["rahmen"],
+    quer = medium.endlos and format_von(e) == "hoch"   # quer im Sinne von logik: Text quer zur Rolle
+    return {"zeilen": e["zeilen"], "laenge_mm": e["hoehe_mm"] if medium.endlos else None, "qr": e["qr"], "rahmen": e["rahmen"],
             "groesse": "gross", "quer": quer, "rote_zeilen": e["rote_zeilen"] or None, "rahmen_rot": e["rahmen_rot"],
             "stufen": e["groessen"], "links": e["links"], "bild": grafik.aus_text(e["bild"]) if e["bild"] else None,
             "bild_platz": e["bild_platz"], "bild_groesse": e["bild_groesse"]}
@@ -127,7 +133,7 @@ def _bild(drucker: str, e: dict, medium: logik.Medium) -> dict:
         alt, server.AUSGABE = server.AUSGABE, Path(d)
         try:
             _, lay, ziel = server._vorschau(drucker=drucker, medium=medium, **_parameter(e, medium))
-            png = ziel.read_bytes()
+            png = (logik.druckdatei(ziel) if medium.endlos else ziel).read_bytes()   # endlos: so, wie es aus dem Drucker kommt
         finally:
             server.AUSGABE = alt
     masse = f"{medium.breite_mm:g} × {lay.laenge_mm:g} mm" if medium.endlos else kurztext(medium)
@@ -381,14 +387,15 @@ def op_drucken(a: dict) -> dict:
 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["antwort", "zeilen", "groessen", "rote_zeilen", "links", "rahmen", "rahmen_rot", "qr", "anzahl", "hoehe_mm"],
+    "required": ["antwort", "zeilen", "groessen", "rote_zeilen", "links", "rahmen", "rahmen_rot", "qr", "anzahl", "hoehe_mm", "format"],
     "properties": {
         "antwort": {"type": "string", "description": "ein kurzer deutscher Satz: was geändert wurde oder eine Rückfrage"},
         "zeilen": {"type": "array", "items": {"type": "string"}, "maxItems": logik.MAX_ZEILEN},
         "groessen": {"type": "array", "items": {"type": "string", "enum": list(logik.STUFEN)}, "maxItems": logik.MAX_ZEILEN},
         "rote_zeilen": {"type": "array", "items": {"type": "integer"}},
         "links": {"type": "boolean"}, "rahmen": {"type": "boolean"}, "rahmen_rot": {"type": "boolean"}, "qr": {"type": "string"},
-        "anzahl": {"type": "integer", "minimum": 1, "maximum": 20}, "hoehe_mm": {"type": "number"}},
+        "anzahl": {"type": "integer", "minimum": 1, "maximum": 20}, "hoehe_mm": {"type": "number"},
+        "format": {"type": "string", "enum": ["hoch", "quer"]}},
 }
 
 ANWEISUNG = """Du gestaltest kleine Etiketten in einer Etiketten-App. Du bekommst den aktuellen Entwurf und einen Wunsch
@@ -416,7 +423,10 @@ Regeln:
 - Rot (rote_zeilen ab 1 gezählt, rahmen_rot) nur, wenn die Rolle Rot kann. Kann sie es nicht, in "antwort" sagen.
 - "Name", "Titel" oder "Überschrift" in Rot meint Zeile 1, also rote_zeilen [1]. Direkt umsetzen, nicht nachfragen.
 - qr bleibt leer, außer der Wunsch verlangt einen QR-Code und nennt den Inhalt.
-- hoehe_mm gilt nur bei Endlosrolle: 20 bis 25, größer nur auf ausdrücklichen Wunsch.
+- hoehe_mm gilt nur bei Endlosrolle und ist die Länge, die von der Rolle abgeschnitten wird: 20 bis 25, größer nur auf
+  ausdrücklichen Wunsch (höchstens 100). Die andere Seite ist immer die Rollenbreite.
+- format gilt nur bei Endlosrolle: "hoch" = Text läuft über die Rollenbreite, "quer" = Text um 90 Grad gedreht, entlang des
+  Bandes. Ohne Wunsch unverändert lassen. Bei Wechsel auf "quer" ohne genannte Länge hoehe_mm auf 60 setzen.
 - Du kannst nicht drucken. Wird Drucken verlangt: in "antwort" auf den Druckknopf hinweisen, nie behaupten, es sei gedruckt."""
 
 
@@ -433,7 +443,8 @@ def chat_prompt(a: dict, medium: logik.Medium, heute: date | None = None) -> str
     return json.dumps({
         "heute": f"{tage[heute.weekday()]}, {heute:%d.%m.%Y}",
         "rolle": kurztext(medium), "endlosrolle": medium.endlos, "rolle_kann_rot": medium.zweifarbig,
-        "aktueller_entwurf": {**{k: w for k, w in entwurf.items() if not k.startswith("bild")}, "anzahl": a.get("anzahl", 1)},
+        "aktueller_entwurf": {**{k: w for k, w in entwurf.items() if not k.startswith("bild")}, "anzahl": a.get("anzahl", 1),
+                             "format": format_von(entwurf)},
         **({"hat_bild": True} if entwurf.get("bild") else {}),
         **({"serienspalten": list(a["werte"])} if a.get("werte") else {}),
         "bisheriger_chat": (a.get("verlauf") or [])[-8:],
