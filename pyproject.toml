@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 drucker-mcp = "drucker_mcp.server:main"
+drucker-app-dienst = "drucker_mcp.app_dienst:main"
 
 [dependency-groups]
 dev = [

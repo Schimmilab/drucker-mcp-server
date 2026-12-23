@@ -182,8 +182,10 @@ _zaehler = 0
 
 def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
               drucker: str = "haupt", rote_zeilen: list[int] | None = None,
-              rahmen_rot: bool = False) -> tuple[logik.Medium, logik.Layout, Path]:
-    medium = _medium_fuer(drucker)
+              rahmen_rot: bool = False,
+              medium: logik.Medium | None = None) -> tuple[logik.Medium, logik.Layout, Path]:
+    """medium: bereits gelesene Rolle (Live-Vorschau der App). Ohne Angabe wird sie vom Drucker gelesen."""
+    medium = medium or _medium_fuer(drucker)
     if drucker == "niimbot":
         quer, laenge_mm = True, medium.laenge_mm   # Text über die Rollenbreite, wie die Etiketten aufgeklebt werden
     elif drucker == "zweit" and not medium.endlos:
@@ -298,7 +300,14 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
     """
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
-    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot)
+    return _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot)
+
+
+def _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot,
+             medium: logik.Medium | None = None) -> str:
+    """medium: gerade eben gelesene Rolle; ohne Angabe wird sie hier gelesen."""
+    medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
+                                  medium=medium)
     if drucker == "niimbot" and _niimbot_url():
         # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei anderer Artikelnummer ab (409).
         barcode = medium.roh.removeprefix("niimbot:")
