@@ -104,6 +104,10 @@ def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
         return logik.Medium(seite, seite, f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
                             beschreibung=f"Niimbot rund Ø {breite:g} mm, {farbe} (bedruckt Ø "
                                          f"{breite - 2 * niimbot.KREIS_RAND_MM:g} mm; {rolle.text()})")
+    if rolle.barcode in niimbot.ZWEISPALTIG:   # quer gesetzt: lange Seite = Textbreite, 1 mm Rand an den langen Kanten
+        return logik.Medium(logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX), breite - 2,
+                            f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
+                            beschreibung=f"Niimbot 2 × {laenge:g} × {breite:g} mm nebeneinander, {farbe} ({rolle.text()})")
     if not niimbot.MIN_BREITE_MM <= breite <= 50:
         raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: möglich sind {niimbot.MIN_BREITE_MM} bis 50 mm.")
     nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX)
@@ -185,10 +189,20 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
               rahmen_rot: bool = False,
               medium: logik.Medium | None = None,
               stufen: list[str] | None = None, links: bool = False, bild: Image.Image | None = None,
-              bild_platz: str = "auto", bild_groesse: str = "mittel") -> tuple[logik.Medium, logik.Layout, Path]:
+              bild_platz: str = "auto", bild_groesse: str = "mittel",
+              zeilen_rechts: list[str] | None = None) -> tuple[logik.Medium, logik.Layout, Path]:
     """medium: bereits gelesene Rolle (Live-Vorschau der App). Ohne Angabe wird sie vom Drucker gelesen.
     stufen: Schriftstufe je Zeile (klein/mittel/gross); ersetzt dann groesse. links: nur mit stufen, linksbuendiger Block."""
     medium = medium or _medium_fuer(drucker)
+    zweispaltig = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.ZWEISPALTIG
+    if zeilen_rechts and not zweispaltig:
+        raise ValueError("zeilen_rechts gibt es nur auf Rollen mit zwei Etiketten nebeneinander.")
+    rechts = None
+    if zeilen_rechts:
+        *_, pfad = _vorschau(zeilen_rechts, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
+                             medium=medium, bild=bild, bild_platz=bild_platz, bild_groesse=bild_groesse)
+        with Image.open(logik.druckdatei(pfad)) as b:
+            rechts = b.crop((niimbot.KOPF_PX // 2, 0, niimbot.KOPF_PX, b.height))
     bildwerte = {"bild": bild, "bild_platz": bild_platz, "bild_groesse": bild_groesse}
     if not stufen and not qr and grafik.einzelsymbol(zeilen) and not (medium.endlos and laenge_mm is None):
         zeilen, stufen = [zeilen[0].strip()], ["klein" if groesse == "klein" else "gross"]   # einzelnes Symbol fuellt das Etikett
@@ -233,6 +247,17 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
         lay = logik.rendern(zeilen, medium, ziel, laenge_mm=laenge_mm, qr_text=qr or None, groesse=groesse, quer=quer,
                             rahmen=rahmen, schrift=os.environ.get("DRUCKER_SCHRIFT"),
                             rote_zeilen=rote_zeilen, rahmen_rot=rahmen_rot)
+    if zweispaltig:
+        breite, laenge, _ = niimbot.format_der_rolle(niimbot.Rolle(barcode, "", 0, 0, 1))
+        with Image.open(ziel) as etikett:
+            bild = niimbot.druckbild_zweispaltig(etikett, etikett, breite, laenge, niimbot.ZWEISPALTIG[barcode])
+        if rechts:
+            bild.paste(rechts, (niimbot.KOPF_PX // 2, 0))
+        bild.save(logik.druckdatei(ziel))
+        # Vorschau lesbar gedreht: oben das linke, unten das rechte Etikett
+        rand = (niimbot.KOPF_PX - logik.mm_zu_px(2 * breite + niimbot.ZWEISPALTIG[barcode])) // 2
+        bild.crop((rand, 0, bild.width - rand, bild.height)).transpose(Image.Transpose.ROTATE_270).save(ziel)
+        return medium, lay, ziel
     if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. Rand (1 mm oben, 2 mm unten) = genau das Druckbild
         voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + niimbot.RAND_LAENGS_PX)
         with Image.open(ziel) as etikett:
@@ -304,7 +329,8 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
                      quer: bool = False, qr: str = "",
                      rahmen: bool = False, drucker: str = "haupt",
                      rote_zeilen: list[int] | None = None, rahmen_rot: bool = False,
-                     bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel") -> str:
+                     bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel",
+                     zeilen_rechts: list[str] | None = None) -> str:
     """Rendert ein Etikett passend zur eingelegten Rolle als PNG, OHNE zu drucken.
 
     zeilen: 1–6 Textzeilen. {datum} = heute. Emojis und Symbole (😊 ❤ 🌶 ⚠ ★) gehen direkt im Text und werden
@@ -322,9 +348,12 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
       oder 'niimbot' (USB; Text immer quer über die Rollenbreite, 1 mm Rand oben, 2 mm unten).
     rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
       Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
+    zeilen_rechts: nur bei Niimbot-Rollen mit zwei Etiketten nebeneinander: Text des rechten Etiketts.
+      Ohne Angabe bekommen beide denselben Text. kopien zählt dort Reihen, also je zwei Etiketten.
     """
     return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
-                                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse))
+                                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse,
+                    zeilen_rechts=zeilen_rechts))
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
@@ -332,7 +361,8 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
                     laenge_mm: float | None = None, quer: bool = False, qr: str = "",
                     rahmen: bool = False, drucker: str = "haupt",
                     rote_zeilen: list[int] | None = None, rahmen_rot: bool = False,
-                    bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel") -> str:
+                    bild: str = "", bild_platz: str = "auto", bild_groesse: str = "mittel",
+                    zeilen_rechts: list[str] | None = None) -> str:
     """Druckt ein Etikett auf dem Etikettendrucker – nur auf ausdrücklichen Auftrag, vorher etikett_vorschau.
 
     Gleiche Parameter wie etikett_vorschau, dazu kopien (1–20). Die Rolle wird vor dem Druck gelesen.
@@ -340,17 +370,18 @@ def etikett_drucken(zeilen: list[str], kopien: int = 1, groesse: str = "mittel",
     if not 1 <= kopien <= 20:
         raise ValueError("kopien muss zwischen 1 und 20 liegen.")
     return _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot,
-                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse)
+                    bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse,
+                    zeilen_rechts=zeilen_rechts)
 
 
 def _drucken(zeilen, kopien, groesse, laenge_mm, quer, qr, rahmen, drucker, rote_zeilen, rahmen_rot,
              medium: logik.Medium | None = None, stufen: list[str] | None = None,
              links: bool = False, bild: Image.Image | None = None, bild_platz: str = "auto",
-             bild_groesse: str = "mittel") -> str:
+             bild_groesse: str = "mittel", zeilen_rechts: list[str] | None = None) -> str:
     """medium: gerade eben gelesene Rolle; ohne Angabe wird sie hier gelesen."""
     medium, lay, ziel = _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
                                   medium=medium, stufen=stufen, links=links, bild=bild, bild_platz=bild_platz,
-                                  bild_groesse=bild_groesse)
+                                  bild_groesse=bild_groesse, zeilen_rechts=zeilen_rechts)
     if drucker == "niimbot" and _niimbot_url():
         # Der Dienst liest die Rolle vor dem Druck selbst noch einmal und lehnt bei anderer Artikelnummer ab (409).
         barcode = medium.roh.removeprefix("niimbot:")

@@ -273,3 +273,46 @@ def test_kopien_ein_auftrag_mit_anzahl_im_printstart_und_pagesize(monkeypatch):
     assert dict(fragen)[0x01][:2] == b"\x00\x03"               # PrintStart: 3 Seiten
     assert dict(fragen)[0x13][-2:] == b"\x00\x03"              # SetPageSize: 3 Kopien
     assert cmds.count(0xA3) == 3                                 # wartet, bis 3 gedruckt sind
+
+
+LEUCHTEND = niimbot.Rolle("052325254", "S", 200, 0, 1)
+
+
+def _kasten(bild, x0, x1):
+    b = bild.convert("L").crop((x0, 0, x1, bild.height)).point(lambda p: 255 if p < 128 else 0).getbbox()
+    return b and (b[0] + x0, b[1], b[2] + x0, b[3])
+
+
+def test_zweispaltig_beide_rahmen_liegen_auf_ihrem_etikett(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: LEUCHTEND)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, _, ziel = server._vorschau(["Flur"], None, None, True, "gross", drucker="niimbot")
+    bild = Image.open(logik.druckdatei(ziel))
+    assert bild.size == (560, 413)                       # Kopfbreite × 35 mm
+    px = 300 / 25.4
+    for (x0, y0, x1, y1), a, e in ((_kasten(bild, 0, 280), 280 - 14 * px, 280 - px),
+                                   (_kasten(bild, 280, 560), 280 + px, 280 + 14 * px)):
+        assert a + 6 <= x0 and x1 <= e - 6 and x1 - x0 > 9 * px     # im 13-mm-Etikett, nicht in der Luecke
+        assert y0 >= 12 and y1 <= 413 - 24 and y1 - y0 > 28 * px    # lange Seite entlang der Rolle
+    v = Image.open(ziel)
+    assert v.width == 413 and v.height < v.width         # Vorschau lesbar im Querformat
+
+
+def test_zweispaltig_rechts_eigener_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: LEUCHTEND)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+
+    def haelften(*a, **k):
+        *_, z = server._vorschau(*a, drucker="niimbot", **k)
+        b = Image.open(logik.druckdatei(z)).convert("L")
+        return b.crop((0, 0, 280, 413)).tobytes(), b.crop((280, 0, 560, 413)).tobytes()
+    flur, bad = haelften(["Flur"], None, None, False, "gross"), haelften(["Bad"], None, None, False, "gross")
+    beide = haelften(["Flur"], None, None, False, "gross", zeilen_rechts=["Bad"])
+    assert beide == (flur[0], bad[1]) and flur[1] != bad[1]
+
+
+def test_zeilen_rechts_auf_einspaltiger_rolle_wird_abgelehnt(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: RUND)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    with pytest.raises(ValueError, match="nebeneinander"):
+        server._vorschau(["A"], None, None, False, "mittel", drucker="niimbot", zeilen_rechts=["B"])

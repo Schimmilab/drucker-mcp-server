@@ -1,5 +1,9 @@
 # Changelog
 
+## Unveröffentlicht
+
+- **Niimbot-Rollen mit zwei Etiketten nebeneinander** (nachleuchtend, 2 × 35 × 13 mm, am B2 Pro erprobt): Text entlang der langen Seite, `zeilen_rechts` für einen anderen Text auf dem rechten Etikett. `kopien` zählt dort Reihen.
+
 ## 0.4.0 (2026-12-23)
 
 - **Dienst für eine Etiketten-App** (`drucker-app-dienst`): JSON-Zeilen über stdin/stdout, kein Netzwerk-Port. Rolle lesen, Vorlagen, Live-Vorschau, Drucken und Entwürfe per Claude Code. Der Chat hat keine Werkzeuge und kann nicht drucken. Weicht die Rolle beim Druck von der Vorschau ab, wird nichts gedruckt.

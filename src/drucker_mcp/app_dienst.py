@@ -53,6 +53,8 @@ def kurztext(medium: logik.Medium) -> str:
     if medium.roh.startswith("niimbot:"):
         rolle = niimbot.Rolle(medium.roh.removeprefix("niimbot:"), "", 0, 0, 1)
         breite, laenge, _ = niimbot.format_der_rolle(rolle)
+        if rolle.barcode in niimbot.ZWEISPALTIG:
+            return f"2 × {laenge:g} × {breite:g} mm"
         return f"rund, {breite:g} mm" if art(medium) == "rund" else f"{breite:g} × {laenge:g} mm"
     if medium.roh in logik.BROTHER_QL_LABELS:
         _, _, nenn, wie = logik.BROTHER_QL_LABELS[medium.roh]

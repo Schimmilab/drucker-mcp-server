@@ -38,10 +38,14 @@ ROLLEN: dict[str, tuple[float, float, bool]] = {
     "10262260": (50, 30, False),   # weiß, Etiketten mit Lücke, runde Ecken
     "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
     "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz, Lücke — am Gerät 21.12.2026: Rot ok, Kreis mittig
+    "052325254": (13, 35, False),   # nachleuchtend, 2 × 35 × 13 mm nebeneinander, Träger 31,2 mm (28.12.2026 gemessen)
 }
 # Runde Rollen: bedruckt wird ein Kreis mit KREIS_RAND_MM Abstand zum Etikettrand, Text im Quadrat darin.
 # Weitere über DRUCKER_NIIMBOT_ROLLEN mit " rund", z. B. {"12345678": "40x40 rot rund"}.
 RUND: set[str] = {"6978642801061"}
+# Zwei Etiketten nebeneinander: Artikelnummer -> Lücke zwischen den Spalten in mm. Breite und Länge in ROLLEN gelten
+# je Etikett; der Text läuft entlang der langen Seite, also um 90 Grad gedreht.
+ZWEISPALTIG: dict[str, float] = {"052325254": 2.0}
 KREIS_RAND_MM = 2.0
 MIN_BREITE_MM = 20
 
@@ -270,6 +274,20 @@ def druckbild(etikett: Image.Image, laenge_mm: float, kreis: int | None = None,
         raise ValueError(f"Etikett {etikett.size} passt nicht in {KOPF_PX} × {voll - RAND_LAENGS_PX} px")
     bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
     bild.paste(etikett.convert("RGB"), ((KOPF_PX - etikett.width) // 2, RAND_OBEN_PX))
+    return bild
+
+
+def druckbild_zweispaltig(links: Image.Image, rechts: Image.Image, breite_mm: float, laenge_mm: float,
+                          luecke_mm: float) -> Image.Image:
+    """Zwei quer gesetzte Etiketten drehen und nebeneinander legen, mittig unter dem Kopf. Rand wie bei druckbild."""
+    voll = round(laenge_mm / 25.4 * DPI)
+    versatz = (breite_mm + luecke_mm) / 2 / 25.4 * DPI
+    bild = Image.new("RGB", (KOPF_PX, voll), (255, 255, 255))
+    for etikett, mitte in ((links, KOPF_PX / 2 - versatz), (rechts, KOPF_PX / 2 + versatz)):
+        e = etikett.convert("RGB").transpose(Image.Transpose.ROTATE_90)
+        if e.width > round(breite_mm / 25.4 * DPI) or e.height > voll - RAND_LAENGS_PX:
+            raise ValueError(f"Etikett {etikett.size} passt nicht auf {laenge_mm:g} × {breite_mm:g} mm")
+        bild.paste(e, (round(mitte - e.width / 2), RAND_OBEN_PX))
     return bild
 
 
