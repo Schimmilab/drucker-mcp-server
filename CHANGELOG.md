@@ -5,6 +5,7 @@
 - **Niimbot-Rollen mit zwei Etiketten nebeneinander** (nachleuchtend, 2 × 35 × 13 mm, am B2 Pro erprobt): Text entlang der langen Seite, `zeilen_rechts` für einen anderen Text auf dem rechten Etikett. `kopien` zählt dort Reihen.
 - **App-Dienst:** Feld `rechts` für das rechte Etikett, `rolle` meldet mit `zwei`, wo es liegt (`rechts` oder `unten`). Der Chat kann beide Texte füllen.
 - **Niimbot-Rollen mit zwei Etiketten übereinander** (transparent, 2 × 30 × 15 mm ohne Lücke): Der Drucker schiebt je Paar vor. `zeilen_rechts` ist dort das untere Etikett.
+- **Niimbot-Rollen mit Etikettenblock** (weiß, 6 × 15 × 8 mm als 2 × 3): `zeilen_rechts` enthält dort eine Zeile je weiterem Etikett, fehlende bekommen den Text des ersten.
 
 ## 0.4.0 (2026-12-23)
 

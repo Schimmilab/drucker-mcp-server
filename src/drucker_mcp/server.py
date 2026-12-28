@@ -108,6 +108,10 @@ def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
         return logik.Medium(logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX), breite - 2,
                             f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
                             beschreibung=f"Niimbot 2 × {laenge:g} × {breite:g} mm nebeneinander, {farbe} ({rolle.text()})")
+    if rolle.barcode in niimbot.RASTER:
+        rand, anzahl = 2 * niimbot.RASTER_RAND_MM, len(niimbot.raster_ecken(rolle.barcode))
+        return logik.Medium(breite - rand, laenge - rand, f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
+                            beschreibung=f"Niimbot {anzahl} × {breite:g} × {laenge:g} mm je Block, {farbe} ({rolle.text()})")
     if rolle.barcode in niimbot.GESTAPELT:
         return logik.Medium(logik._px_zu_mm(niimbot.nutz_px(breite)), laenge - 2 * niimbot.GESTAPELT_RAND_MM,
                             f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
@@ -200,10 +204,20 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     medium = medium or _medium_fuer(drucker)
     zweispaltig = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.ZWEISPALTIG
     gestapelt = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.GESTAPELT
-    if zeilen_rechts and not (zweispaltig or gestapelt):
-        raise ValueError("zeilen_rechts gibt es nur auf Rollen mit zwei Etiketten nebeneinander oder übereinander.")
-    rechts = None
-    if zeilen_rechts:
+    raster = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.RASTER
+    if zeilen_rechts and not (zweispaltig or gestapelt or raster):
+        raise ValueError("zeilen_rechts gibt es nur auf Rollen mit mehreren Etiketten je Vorschub.")
+    rechts, felder = None, []
+    if zeilen_rechts and raster:   # eine Zeile je weiterem Etikett
+        ecken = niimbot.raster_ecken(medium.roh.removeprefix("niimbot:"))
+        if len(zeilen_rechts) >= len(ecken):
+            raise ValueError(f"Zu viele Texte: Ein Block hat {len(ecken)} Etiketten.")
+        for text, ecke in zip(zeilen_rechts, ecken[1:]):
+            *_, pfad = _vorschau([text], laenge_mm, qr, rahmen, groesse, quer, drucker, medium=medium,
+                                 bild=bild, bild_platz=bild_platz, bild_groesse=bild_groesse)
+            with Image.open(logik.druckdatei(pfad)) as b:
+                felder.append((niimbot.versetzt(b, niimbot.RASTER_HOCH_PX).crop(ecke), ecke[:2]))
+    elif zeilen_rechts:
         *_, pfad = _vorschau(zeilen_rechts, laenge_mm, qr, rahmen, groesse, quer, drucker,
                              medium=medium, bild=bild, bild_platz=bild_platz, bild_groesse=bild_groesse)
         with Image.open(logik.druckdatei(pfad)) as b:
@@ -265,6 +279,21 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
         zeigen = bild.crop((rand, 0, bild.width - rand, bild.height))
         zeigen.paste((205, 205, 205), (logik.mm_zu_px(breite), 0, zeigen.width - logik.mm_zu_px(breite), zeigen.height))   # Luecke grau
         zeigen.transpose(Image.Transpose.ROTATE_270).save(ziel)
+        return medium, lay, ziel
+    if raster:
+        ecken = niimbot.raster_ecken(barcode)
+        with Image.open(ziel) as etikett:
+            bild = niimbot.druckbild_raster(etikett, barcode)
+        for feld, ecke in felder:
+            bild.paste(feld, ecke)
+        niimbot.versetzt(bild, -niimbot.RASTER_HOCH_PX).save(logik.druckdatei(ziel))   # die Vorschau zeigt den Sollstand
+        zeigen = bild.copy()   # Trennlinien, nur Vorschau
+        for x0, y0, x1, y1 in ecken:
+            if x0 > ecken[0][0]:
+                zeigen.paste((205, 205, 205), (x0 - 1, 0, x0 + 2, zeigen.height))
+            if y0:
+                zeigen.paste((205, 205, 205), (0, y0 - 1, zeigen.width, y0 + 2))
+        zeigen.crop((ecken[0][0], 0, ecken[-1][2], zeigen.height)).save(ziel)
         return medium, lay, ziel
     if gestapelt:
         breite, laenge, _ = niimbot.format_der_rolle(niimbot.Rolle(barcode, "", 0, 0, 1))
@@ -370,6 +399,8 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
     rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
       Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
     zeilen_rechts: nur bei Niimbot-Rollen mit zwei Etiketten je Vorschub: Text des rechten bzw. unteren Etiketts.
+        Auf Rollen mit Block (z. B. 2 × 3) eine Zeile je weiterem Etikett, links nach rechts, dann nach unten; fehlende
+        bekommen den Text aus zeilen.
       Ohne Angabe bekommen beide denselben Text. kopien zählt dort Paare.
     """
     return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,

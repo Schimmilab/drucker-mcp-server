@@ -207,7 +207,7 @@ def layout_quer(zeilen: list[str], medium: Medium, laenge_mm: float, qr: bool = 
                          f"dort nur mit laenge_mm = {medium.laenge_mm:g}.")
     if not medium.endlos:
         laenge_mm = medium.laenge_mm
-    if not 10 <= laenge_mm <= 100:
+    if not (10 if medium.endlos else 4) <= laenge_mm <= 100:
         raise ValueError("Bei quer muss laenge_mm zwischen 10 und 100 mm liegen (das ist die Etikett-Höhe).")
     breite = mm_zu_px(medium.breite_mm)
     hoehe = mm_zu_px(laenge_mm)

@@ -314,7 +314,7 @@ def test_zweispaltig_rechts_eigener_text(monkeypatch, tmp_path):
 def test_zeilen_rechts_auf_einspaltiger_rolle_wird_abgelehnt(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_niimbot_rolle", lambda: RUND)
     monkeypatch.setattr(server, "AUSGABE", tmp_path)
-    with pytest.raises(ValueError, match="nebeneinander"):
+    with pytest.raises(ValueError, match="je Vorschub"):
         server._vorschau(["A"], None, None, False, "mittel", drucker="niimbot", zeilen_rechts=["B"])
 
 
@@ -342,3 +342,40 @@ def test_gestapelt_unten_eigener_text(monkeypatch, tmp_path):
         return b.crop((0, 0, 560, 177)).tobytes(), b.crop((0, 177, 560, 354)).tobytes()
     flur, bad = haelften(["Flur"], None, None, False, "gross"), haelften(["Bad"], None, None, False, "gross")
     assert haelften(["Flur"], None, None, False, "gross", zeilen_rechts=["Bad"]) == (flur[0], bad[1]) and flur[1] != bad[1]
+
+
+BLOCK = niimbot.Rolle("052325253", "S", 1980, 0, 1)
+
+
+def _block(monkeypatch, tmp_path, *a, **k):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: BLOCK)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    *_, z = server._vorschau(*a, drucker="niimbot", **k)
+    return Image.open(logik.druckdatei(z)).convert("L")
+
+
+def test_raster_rahmen_mittig_in_jedem_der_sechs_felder(monkeypatch, tmp_path):
+    bild = _block(monkeypatch, tmp_path, ["K1"], None, None, True, "gross")
+    schwarz = bild.point(lambda p: 255 if p < 128 else 0).getbbox()
+    assert schwarz[1] == 5 and schwarz[3] - schwarz[1] == 266            # Druckbild 3 px hoch gesetzt, nichts abgeschnitten
+    bild = niimbot.versetzt(bild, niimbot.RASTER_HOCH_PX)
+    ecken = niimbot.raster_ecken("052325253")
+    assert len(ecken) == 6 and bild.size == (560, 283)          # Block 30 × 24 mm
+    assert (ecken[0][0], ecken[-1][2]) == (103, 457)
+    for e in ecken:
+        x0, y0, x1, y1 = bild.crop(e).point(lambda p: 255 if p < 128 else 0).getbbox()
+        b, h = e[2] - e[0], e[3] - e[1]
+        assert min(x0, b - x1, y0, h - y1) >= 8                 # Rahmen gut 0,7 mm vom Rand
+        assert abs(x0 - (b - x1)) <= 2 and abs(y0 - (h - y1)) <= 2
+
+
+def test_raster_texte_landen_im_richtigen_feld(monkeypatch, tmp_path):
+    def felder(*a, **k):
+        b = _block(monkeypatch, tmp_path, *a, None, None, False, "gross", **k)
+        b = niimbot.versetzt(b, niimbot.RASTER_HOCH_PX)
+        return [b.crop(e).tobytes() for e in niimbot.raster_ecken("052325253")]
+    a, b, c = felder(["A"]), felder(["B"]), felder(["C"])
+    assert felder(["A"], zeilen_rechts=["B", "C"]) == [a[0], b[1], c[2], *a[3:]]
+    assert a[1] != b[1]
+    with pytest.raises(ValueError, match="Zu viele Texte"):
+        felder(["A"], zeilen_rechts=list("BCDEFG"))

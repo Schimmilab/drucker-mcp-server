@@ -50,9 +50,10 @@ def art(medium: logik.Medium) -> str:
 
 
 def paar(medium: logik.Medium) -> str:
-    """Zwei Etiketten je Vorschub: wo das zweite liegt ('rechts' oder 'unten'), sonst ''. Sein Text steht im Feld "rechts"."""
+    """Mehrere Etiketten je Vorschub: 'rechts', 'unten' (je zwei) oder 'raster' (Block), sonst ''.
+    Text des zweiten im Feld "rechts", beim Block dort eine Zeile je weiterem Etikett."""
     nr = medium.roh.removeprefix("niimbot:")
-    return "rechts" if nr in niimbot.ZWEISPALTIG else "unten" if nr in niimbot.GESTAPELT else ""
+    return "rechts" if nr in niimbot.ZWEISPALTIG else "unten" if nr in niimbot.GESTAPELT else "raster" if nr in niimbot.RASTER else ""
 
 
 def kurztext(medium: logik.Medium) -> str:
@@ -61,6 +62,8 @@ def kurztext(medium: logik.Medium) -> str:
         breite, laenge, _ = niimbot.format_der_rolle(rolle)
         if rolle.barcode in niimbot.ZWEISPALTIG:
             return f"2 × {laenge:g} × {breite:g} mm"
+        if rolle.barcode in niimbot.RASTER:
+            return f"{len(niimbot.raster_ecken(rolle.barcode))} × {breite:g} × {laenge:g} mm"
         if rolle.barcode in niimbot.GESTAPELT:
             return f"2 × {breite:g} × {laenge:g} mm"
         return f"rund, {breite:g} mm" if art(medium) == "rund" else f"{breite:g} × {laenge:g} mm"
@@ -445,6 +448,8 @@ Regeln:
 - rechts gilt nur bei "zwei_etiketten_je_reihe": zeilen ist dann das erste (linke oder obere), rechts das zweite Etikett. Nennt der Wunsch zwei
   verschiedene Texte ("Flur und Keller"), kommt der erste in zeilen und der zweite in rechts. Leer = beide gleich. anzahl zählt
   dort Reihen, also je zwei Etiketten.
+- Bei "etiketten_je_block" ist zeilen das erste Etikett (nur 15 × 8 mm, höchstens ein bis zwei kurze Zeilen), rechts enthält
+  eine Zeile je weiterem Etikett, höchstens fünf. Fehlende bekommen den Text des ersten. anzahl zählt dort Blöcke.
 - Du kannst nicht drucken. Wird Drucken verlangt: in "antwort" auf den Druckknopf hinweisen, nie behaupten, es sei gedruckt."""
 
 
@@ -461,7 +466,7 @@ def chat_prompt(a: dict, medium: logik.Medium, heute: date | None = None) -> str
     return json.dumps({
         "heute": f"{tage[heute.weekday()]}, {heute:%d.%m.%Y}",
         "rolle": kurztext(medium), "endlosrolle": medium.endlos, "rolle_kann_rot": medium.zweifarbig,
-        **({"zwei_etiketten_je_reihe": True} if paar(medium) else {}),
+        **({"etiketten_je_block": 6} if paar(medium) == "raster" else {"zwei_etiketten_je_reihe": True} if paar(medium) else {}),
         "aktueller_entwurf": {**{k: w for k, w in entwurf.items() if not k.startswith("bild")}, "anzahl": a.get("anzahl", 1),
                              "format": format_von(entwurf)},
         **({"hat_bild": True} if entwurf.get("bild") else {}),

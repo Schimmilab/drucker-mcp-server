@@ -39,6 +39,7 @@ ROLLEN: dict[str, tuple[float, float, bool]] = {
     "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
     "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz, Lücke — am Gerät 21.12.2026: Rot ok, Kreis mittig
     "052325254": (13, 35, False),   # nachleuchtend, 2 × 35 × 13 mm nebeneinander, Träger 31,2 mm (28.12.2026 gemessen)
+    "052325253": (15, 8, False),   # weiß, 6 × 15 × 8 mm je Block (2 × 3), Block 30 × 24 mm (28.12.2026)
     "052325255": (30, 15, False),   # transparent, 2 × 30 × 15 mm übereinander ohne Lücke, ein Vorschub je Paar (28.12.2026)
 }
 # Runde Rollen: bedruckt wird ein Kreis mit KREIS_RAND_MM Abstand zum Etikettrand, Text im Quadrat darin.
@@ -49,6 +50,10 @@ RUND: set[str] = {"6978642801061"}
 ZWEISPALTIG: dict[str, float] = {"052325254": 2.0}
 # Zwei Etiketten übereinander, die der Drucker als eines vorschiebt: Artikelnummer -> Lücke dazwischen in mm.
 GESTAPELT: dict[str, float] = {"052325255": 0.0}
+# Raster ohne Lücken, das der Drucker als Block vorschiebt: Artikelnummer -> (nebeneinander, übereinander).
+RASTER: dict[str, tuple[int, int]] = {"052325253": (2, 3)}
+RASTER_HOCH_PX = 3      # der B2 Pro setzt den Block etwas zu tief; 0 war unten zu knapp, 6 oben (28.12.2026)
+RASTER_RAND_MM = 0.5   # ringsum je Etikett; der Satz hält zusätzlich 1,5 mm Abstand
 GESTAPELT_RAND_MM = 2.0   # oben und unten je Etikett; die letzten ~1,4 mm druckt der B2 Pro nicht
 KREIS_RAND_MM = 2.0
 MIN_BREITE_MM = 20
@@ -303,6 +308,34 @@ def druckbild_gestapelt(oben: Image.Image, unten: Image.Image, laenge_mm: float,
         if etikett.width > KOPF_PX or etikett.height > round((laenge_mm - 2 * GESTAPELT_RAND_MM) * px):
             raise ValueError(f"Etikett {etikett.size} ist zu hoch für {laenge_mm:g} mm")
         bild.paste(etikett.convert("RGB"), ((KOPF_PX - etikett.width) // 2, round(mitte * px - etikett.height / 2)))
+    return bild
+
+
+def versetzt(bild: Image.Image, px: int) -> Image.Image:
+    """Bild senkrecht verschieben (positiv = nach unten), frei werdender Rand weiß."""
+    neu = Image.new(bild.mode, bild.size, "white")
+    neu.paste(bild, (0, px))
+    return neu
+
+
+def raster_ecken(barcode: str) -> list[tuple[int, int, int, int]]:
+    """Pixelkästen der Etiketten eines Blocks im Druckbild, links nach rechts, dann nach unten."""
+    breite, laenge, _ = ROLLEN[barcode]
+    spalten, reihen = RASTER[barcode]
+    px = DPI / 25.4
+    x = [round(KOPF_PX / 2 + (s - spalten / 2) * breite * px) for s in range(spalten + 1)]
+    y = [round(r * laenge * px) for r in range(reihen + 1)]
+    return [(x[s], y[r], x[s + 1], y[r + 1]) for r in range(reihen) for s in range(spalten)]
+
+
+def druckbild_raster(etikett: Image.Image, barcode: str) -> Image.Image:
+    """Dasselbe Etikett mittig in jedes Feld des Blocks setzen."""
+    ecken = raster_ecken(barcode)
+    bild = Image.new("RGB", (KOPF_PX, ecken[-1][3]), (255, 255, 255))
+    for x0, y0, x1, y1 in ecken:
+        if etikett.width > x1 - x0 or etikett.height > y1 - y0:
+            raise ValueError(f"Etikett {etikett.size} ist zu groß für das Feld")
+        bild.paste(etikett.convert("RGB"), ((x0 + x1 - etikett.width) // 2, (y0 + y1 - etikett.height) // 2))
     return bild
 
 
