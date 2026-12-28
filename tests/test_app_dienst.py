@@ -517,7 +517,7 @@ def test_rechtes_etikett_fuellt_makros_und_spalten():
 
 def test_vorschau_zeigt_rechts_anderen_text(monkeypatch):
     monkeypatch.setattr(server, "_medium_fuer", lambda d: ZWEI)
-    assert frage(op="rolle", drucker="niimbot")["daten"]["zwei"] is True
+    assert frage(op="rolle", drucker="niimbot")["daten"]["zwei"] == "rechts"
     bilder = [frage(op="vorschau", drucker="niimbot", etikett={"zeilen": ["Flur"], "rechts": r}) for r in ([], ["Flur"], ["Keller"])]
     assert all(b["ok"] for b in bilder), bilder
     assert bilder[0]["daten"]["masse"] == "2 × 35 × 13 mm" and bilder[0]["daten"]["png"] != bilder[2]["daten"]["png"]

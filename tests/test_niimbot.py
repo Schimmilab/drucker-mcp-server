@@ -316,3 +316,29 @@ def test_zeilen_rechts_auf_einspaltiger_rolle_wird_abgelehnt(monkeypatch, tmp_pa
     monkeypatch.setattr(server, "AUSGABE", tmp_path)
     with pytest.raises(ValueError, match="nebeneinander"):
         server._vorschau(["A"], None, None, False, "mittel", drucker="niimbot", zeilen_rechts=["B"])
+
+
+KLAR = niimbot.Rolle("052325255", "S", 552, 0, 5)
+
+
+def test_gestapelt_jeder_rahmen_mittig_auf_seiner_haelfte(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: KLAR)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+    _, _, ziel = server._vorschau(["Flur"], None, None, True, "gross", drucker="niimbot")
+    bild = Image.open(logik.druckdatei(ziel)).convert("L")
+    assert bild.size == (560, 354)                       # ein Vorschub = 2 × 15 mm
+    for oben in (0, 177):
+        x0, y0, x1, y1 = bild.crop((0, oben, 560, oben + 177)).point(lambda p: 255 if p < 128 else 0).getbbox()
+        assert y0 >= 23 and 177 - y1 >= 23 and abs(y0 - (177 - y1)) <= 2 and abs((x0 + x1) / 2 - 280) <= 1
+
+
+def test_gestapelt_unten_eigener_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "_niimbot_rolle", lambda: KLAR)
+    monkeypatch.setattr(server, "AUSGABE", tmp_path)
+
+    def haelften(*a, **k):
+        *_, z = server._vorschau(*a, drucker="niimbot", **k)
+        b = Image.open(logik.druckdatei(z)).convert("L")
+        return b.crop((0, 0, 560, 177)).tobytes(), b.crop((0, 177, 560, 354)).tobytes()
+    flur, bad = haelften(["Flur"], None, None, False, "gross"), haelften(["Bad"], None, None, False, "gross")
+    assert haelften(["Flur"], None, None, False, "gross", zeilen_rechts=["Bad"]) == (flur[0], bad[1]) and flur[1] != bad[1]

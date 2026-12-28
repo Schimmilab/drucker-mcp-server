@@ -108,6 +108,10 @@ def _niimbot_medium(rolle: niimbot.Rolle) -> logik.Medium:
         return logik.Medium(logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX), breite - 2,
                             f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
                             beschreibung=f"Niimbot 2 × {laenge:g} × {breite:g} mm nebeneinander, {farbe} ({rolle.text()})")
+    if rolle.barcode in niimbot.GESTAPELT:
+        return logik.Medium(logik._px_zu_mm(niimbot.nutz_px(breite)), laenge - 2 * niimbot.GESTAPELT_RAND_MM,
+                            f"niimbot:{rolle.barcode}", zweifarbig=zweifarbig,
+                            beschreibung=f"Niimbot 2 × {breite:g} × {laenge:g} mm übereinander, {farbe} ({rolle.text()})")
     if not niimbot.MIN_BREITE_MM <= breite <= 50:
         raise ValueError(f"Niimbot-Rolle {breite:g} mm breit: möglich sind {niimbot.MIN_BREITE_MM} bis 50 mm.")
     nutz_laenge = logik._px_zu_mm(logik.mm_zu_px(laenge) - niimbot.RAND_LAENGS_PX)
@@ -195,14 +199,16 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
     stufen: Schriftstufe je Zeile (klein/mittel/gross); ersetzt dann groesse. links: nur mit stufen, linksbuendiger Block."""
     medium = medium or _medium_fuer(drucker)
     zweispaltig = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.ZWEISPALTIG
-    if zeilen_rechts and not zweispaltig:
-        raise ValueError("zeilen_rechts gibt es nur auf Rollen mit zwei Etiketten nebeneinander.")
+    gestapelt = drucker == "niimbot" and medium.roh.removeprefix("niimbot:") in niimbot.GESTAPELT
+    if zeilen_rechts and not (zweispaltig or gestapelt):
+        raise ValueError("zeilen_rechts gibt es nur auf Rollen mit zwei Etiketten nebeneinander oder übereinander.")
     rechts = None
     if zeilen_rechts:
         *_, pfad = _vorschau(zeilen_rechts, laenge_mm, qr, rahmen, groesse, quer, drucker,
                              medium=medium, bild=bild, bild_platz=bild_platz, bild_groesse=bild_groesse)
         with Image.open(logik.druckdatei(pfad)) as b:
-            rechts = b.crop((niimbot.KOPF_PX // 2, 0, niimbot.KOPF_PX, b.height))
+            ecke = (niimbot.KOPF_PX // 2, 0) if zweispaltig else (0, b.height // 2)
+            rechts = b.crop((*ecke, *b.size))
     bildwerte = {"bild": bild, "bild_platz": bild_platz, "bild_groesse": bild_groesse}
     if not stufen and not qr and grafik.einzelsymbol(zeilen) and not (medium.endlos and laenge_mm is None):
         zeilen, stufen = [zeilen[0].strip()], ["klein" if groesse == "klein" else "gross"]   # einzelnes Symbol fuellt das Etikett
@@ -259,6 +265,19 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
         zeigen = bild.crop((rand, 0, bild.width - rand, bild.height))
         zeigen.paste((205, 205, 205), (logik.mm_zu_px(breite), 0, zeigen.width - logik.mm_zu_px(breite), zeigen.height))   # Luecke grau
         zeigen.transpose(Image.Transpose.ROTATE_270).save(ziel)
+        return medium, lay, ziel
+    if gestapelt:
+        breite, laenge, _ = niimbot.format_der_rolle(niimbot.Rolle(barcode, "", 0, 0, 1))
+        with Image.open(ziel) as etikett:
+            bild = niimbot.druckbild_gestapelt(etikett, etikett, laenge, niimbot.GESTAPELT[barcode])
+        if rechts:
+            bild.paste(rechts, (0, bild.height // 2))
+        bild.save(logik.druckdatei(ziel))
+        rand = (niimbot.KOPF_PX - logik.mm_zu_px(breite)) // 2
+        zeigen = bild.crop((rand, 0, bild.width - rand, bild.height))
+        luecke = max(4, logik.mm_zu_px(niimbot.GESTAPELT[barcode]))
+        zeigen.paste((205, 205, 205), (0, (bild.height - luecke) // 2, zeigen.width, (bild.height + luecke) // 2))   # Trennlinie, nur Vorschau
+        zeigen.save(ziel)
         return medium, lay, ziel
     if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. Rand (1 mm oben, 2 mm unten) = genau das Druckbild
         voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + niimbot.RAND_LAENGS_PX)
@@ -350,8 +369,8 @@ def etikett_vorschau(zeilen: list[str], groesse: str = "mittel", laenge_mm: floa
       oder 'niimbot' (USB; Text immer quer über die Rollenbreite, 1 mm Rand oben, 2 mm unten).
     rote_zeilen: Zeilennummern ab 1, die rot gedruckt werden; rahmen_rot: Rahmen in Rot.
       Beides nur auf einer Rot/Schwarz-Rolle im Niimbot, sonst Abbruch.
-    zeilen_rechts: nur bei Niimbot-Rollen mit zwei Etiketten nebeneinander: Text des rechten Etiketts.
-      Ohne Angabe bekommen beide denselben Text. kopien zählt dort Reihen, also je zwei Etiketten.
+    zeilen_rechts: nur bei Niimbot-Rollen mit zwei Etiketten je Vorschub: Text des rechten bzw. unteren Etiketts.
+      Ohne Angabe bekommen beide denselben Text. kopien zählt dort Paare.
     """
     return _beschreibung(*_vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
                                     bild=_bild_datei(bild), bild_platz=bild_platz, bild_groesse=bild_groesse,

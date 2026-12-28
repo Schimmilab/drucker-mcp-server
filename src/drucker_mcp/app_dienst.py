@@ -49,9 +49,10 @@ def art(medium: logik.Medium) -> str:
     return "rund" if logik.BROTHER_QL_LABELS.get(medium.roh, ("", "", "", ""))[3] == "rund" else "fest"
 
 
-def zweispaltig(medium: logik.Medium) -> bool:
-    """Zwei Etiketten nebeneinander: Das rechte kann einen eigenen Text bekommen (Feld "rechts")."""
-    return medium.roh.removeprefix("niimbot:") in niimbot.ZWEISPALTIG
+def paar(medium: logik.Medium) -> str:
+    """Zwei Etiketten je Vorschub: wo das zweite liegt ('rechts' oder 'unten'), sonst ''. Sein Text steht im Feld "rechts"."""
+    nr = medium.roh.removeprefix("niimbot:")
+    return "rechts" if nr in niimbot.ZWEISPALTIG else "unten" if nr in niimbot.GESTAPELT else ""
 
 
 def kurztext(medium: logik.Medium) -> str:
@@ -60,6 +61,8 @@ def kurztext(medium: logik.Medium) -> str:
         breite, laenge, _ = niimbot.format_der_rolle(rolle)
         if rolle.barcode in niimbot.ZWEISPALTIG:
             return f"2 × {laenge:g} × {breite:g} mm"
+        if rolle.barcode in niimbot.GESTAPELT:
+            return f"2 × {breite:g} × {laenge:g} mm"
         return f"rund, {breite:g} mm" if art(medium) == "rund" else f"{breite:g} × {laenge:g} mm"
     if medium.roh in logik.BROTHER_QL_LABELS:
         _, _, nenn, wie = logik.BROTHER_QL_LABELS[medium.roh]
@@ -129,7 +132,7 @@ def _parameter(e: dict, medium: logik.Medium) -> dict:
             "groesse": "gross", "quer": quer, "rote_zeilen": e["rote_zeilen"] or None, "rahmen_rot": e["rahmen_rot"],
             "stufen": e["groessen"], "links": e["links"], "bild": grafik.aus_text(e["bild"]) if e["bild"] else None,
             "bild_platz": e["bild_platz"], "bild_groesse": e["bild_groesse"],
-            "zeilen_rechts": (e["rechts"] or None) if zweispaltig(medium) else None}
+            "zeilen_rechts": (e["rechts"] or None) if paar(medium) else None}
 
 
 def op_bild(a: dict) -> dict:
@@ -176,7 +179,7 @@ def op_rolle(a: dict) -> dict:
         except Exception:
             _medien.pop(d, None)   # nie mit einer veralteten Rolle weiterarbeiten
             raise
-    aus = {"roh": m.roh, "text": kurztext(m), "art": art(m), "rot": m.zweifarbig, "zwei": zweispaltig(m)}
+    aus = {"roh": m.roh, "text": kurztext(m), "art": art(m), "rot": m.zweifarbig, "zwei": paar(m)}
     nr = m.roh.removeprefix("niimbot:")
     if nr != m.roh and nr in niimbot.rollen_aus_datei():   # selbst angelegt, also aenderbar
         breite, laenge, _ = niimbot.rollen_tabelle()[nr]
@@ -439,7 +442,7 @@ Regeln:
 - format gilt nur bei Endlosrolle: "hoch" = Text läuft über die Rollenbreite, "quer" = Text um 90 Grad gedreht, entlang des
   Bandes. Ohne Wunsch unverändert lassen. Bei Wechsel auf "quer" ohne genannte Länge laenge_auto auf true setzen.
 - laenge_auto true = die Länge richtet sich nach dem Text, hoehe_mm zählt dann nicht. Nennt der Nutzer eine Länge: false.
-- rechts gilt nur bei "zwei_etiketten_je_reihe": zeilen ist dann das linke, rechts das rechte Etikett. Nennt der Wunsch zwei
+- rechts gilt nur bei "zwei_etiketten_je_reihe": zeilen ist dann das erste (linke oder obere), rechts das zweite Etikett. Nennt der Wunsch zwei
   verschiedene Texte ("Flur und Keller"), kommt der erste in zeilen und der zweite in rechts. Leer = beide gleich. anzahl zählt
   dort Reihen, also je zwei Etiketten.
 - Du kannst nicht drucken. Wird Drucken verlangt: in "antwort" auf den Druckknopf hinweisen, nie behaupten, es sei gedruckt."""
@@ -458,7 +461,7 @@ def chat_prompt(a: dict, medium: logik.Medium, heute: date | None = None) -> str
     return json.dumps({
         "heute": f"{tage[heute.weekday()]}, {heute:%d.%m.%Y}",
         "rolle": kurztext(medium), "endlosrolle": medium.endlos, "rolle_kann_rot": medium.zweifarbig,
-        **({"zwei_etiketten_je_reihe": True} if zweispaltig(medium) else {}),
+        **({"zwei_etiketten_je_reihe": True} if paar(medium) else {}),
         "aktueller_entwurf": {**{k: w for k, w in entwurf.items() if not k.startswith("bild")}, "anzahl": a.get("anzahl", 1),
                              "format": format_von(entwurf)},
         **({"hat_bild": True} if entwurf.get("bild") else {}),
@@ -480,7 +483,7 @@ def chat_ergebnis(d: dict, medium: logik.Medium, serie: bool = False, vorher: di
         raise ValueError(f"{{{offen[0]}}} kennt die App nicht.")
     if not medium.zweifarbig:
         e |= {"rote_zeilen": [], "rahmen_rot": False}
-    if not zweispaltig(medium):   # Text rechts gehoert zu einer anderen Rolle: unveraendert stehen lassen
+    if not paar(medium):   # Text rechts gehoert zu einer anderen Rolle: unveraendert stehen lassen
         e["rechts"] = list((vorher or {}).get("rechts") or [])
     return {"antwort": str(d["antwort"]).strip()[:600], "etikett": e, "anzahl": min(20, max(1, int(d["anzahl"])))}
 

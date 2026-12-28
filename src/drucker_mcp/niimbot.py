@@ -39,6 +39,7 @@ ROLLEN: dict[str, tuple[float, float, bool]] = {
     "121725091": (50, 30, True),   # Rot/Schwarz auf Weiß, Schwarzmarke, perforiert
     "6978642801061": (34, 34, True),   # rund Ø 34 mm, Rot/Schwarz, Lücke — am Gerät 21.12.2026: Rot ok, Kreis mittig
     "052325254": (13, 35, False),   # nachleuchtend, 2 × 35 × 13 mm nebeneinander, Träger 31,2 mm (28.12.2026 gemessen)
+    "052325255": (30, 15, False),   # transparent, 2 × 30 × 15 mm übereinander ohne Lücke, ein Vorschub je Paar (28.12.2026)
 }
 # Runde Rollen: bedruckt wird ein Kreis mit KREIS_RAND_MM Abstand zum Etikettrand, Text im Quadrat darin.
 # Weitere über DRUCKER_NIIMBOT_ROLLEN mit " rund", z. B. {"12345678": "40x40 rot rund"}.
@@ -46,6 +47,9 @@ RUND: set[str] = {"6978642801061"}
 # Zwei Etiketten nebeneinander: Artikelnummer -> Lücke zwischen den Spalten in mm. Breite und Länge in ROLLEN gelten
 # je Etikett; der Text läuft entlang der langen Seite, also um 90 Grad gedreht.
 ZWEISPALTIG: dict[str, float] = {"052325254": 2.0}
+# Zwei Etiketten übereinander, die der Drucker als eines vorschiebt: Artikelnummer -> Lücke dazwischen in mm.
+GESTAPELT: dict[str, float] = {"052325255": 0.0}
+GESTAPELT_RAND_MM = 2.0   # oben und unten je Etikett; die letzten ~1,4 mm druckt der B2 Pro nicht
 KREIS_RAND_MM = 2.0
 MIN_BREITE_MM = 20
 
@@ -288,6 +292,17 @@ def druckbild_zweispaltig(links: Image.Image, rechts: Image.Image, breite_mm: fl
         if e.width > round(breite_mm / 25.4 * DPI) or e.height > voll - RAND_LAENGS_PX:
             raise ValueError(f"Etikett {etikett.size} passt nicht auf {laenge_mm:g} × {breite_mm:g} mm")
         bild.paste(e, (round(mitte - e.width / 2), RAND_OBEN_PX))
+    return bild
+
+
+def druckbild_gestapelt(oben: Image.Image, unten: Image.Image, laenge_mm: float, luecke_mm: float) -> Image.Image:
+    """Zwei Etiketten übereinander auf eine Vorschublänge setzen, jedes mittig auf seiner Hälfte."""
+    px = DPI / 25.4
+    bild = Image.new("RGB", (KOPF_PX, round((2 * laenge_mm + luecke_mm) * px)), (255, 255, 255))
+    for etikett, mitte in ((oben, laenge_mm / 2), (unten, laenge_mm * 1.5 + luecke_mm)):
+        if etikett.width > KOPF_PX or etikett.height > round((laenge_mm - 2 * GESTAPELT_RAND_MM) * px):
+            raise ValueError(f"Etikett {etikett.size} ist zu hoch für {laenge_mm:g} mm")
+        bild.paste(etikett.convert("RGB"), ((KOPF_PX - etikett.width) // 2, round(mitte * px - etikett.height / 2)))
     return bild
 
 
