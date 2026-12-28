@@ -199,7 +199,7 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
         raise ValueError("zeilen_rechts gibt es nur auf Rollen mit zwei Etiketten nebeneinander.")
     rechts = None
     if zeilen_rechts:
-        *_, pfad = _vorschau(zeilen_rechts, laenge_mm, qr, rahmen, groesse, quer, drucker, rote_zeilen, rahmen_rot,
+        *_, pfad = _vorschau(zeilen_rechts, laenge_mm, qr, rahmen, groesse, quer, drucker,
                              medium=medium, bild=bild, bild_platz=bild_platz, bild_groesse=bild_groesse)
         with Image.open(logik.druckdatei(pfad)) as b:
             rechts = b.crop((niimbot.KOPF_PX // 2, 0, niimbot.KOPF_PX, b.height))
@@ -256,7 +256,9 @@ def _vorschau(zeilen, laenge_mm, qr, rahmen, groesse, quer=False,
         bild.save(logik.druckdatei(ziel))
         # Vorschau lesbar gedreht: oben das linke, unten das rechte Etikett
         rand = (niimbot.KOPF_PX - logik.mm_zu_px(2 * breite + niimbot.ZWEISPALTIG[barcode])) // 2
-        bild.crop((rand, 0, bild.width - rand, bild.height)).transpose(Image.Transpose.ROTATE_270).save(ziel)
+        zeigen = bild.crop((rand, 0, bild.width - rand, bild.height))
+        zeigen.paste((205, 205, 205), (logik.mm_zu_px(breite), 0, zeigen.width - logik.mm_zu_px(breite), zeigen.height))   # Luecke grau
+        zeigen.transpose(Image.Transpose.ROTATE_270).save(ziel)
         return medium, lay, ziel
     if drucker == "niimbot":   # Vorschau zeigt das ganze Etikett inkl. Rand (1 mm oben, 2 mm unten) = genau das Druckbild
         voll = logik._px_zu_mm(logik.mm_zu_px(medium.laenge_mm) + niimbot.RAND_LAENGS_PX)

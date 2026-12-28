@@ -49,6 +49,11 @@ def art(medium: logik.Medium) -> str:
     return "rund" if logik.BROTHER_QL_LABELS.get(medium.roh, ("", "", "", ""))[3] == "rund" else "fest"
 
 
+def zweispaltig(medium: logik.Medium) -> bool:
+    """Zwei Etiketten nebeneinander: Das rechte kann einen eigenen Text bekommen (Feld "rechts")."""
+    return medium.roh.removeprefix("niimbot:") in niimbot.ZWEISPALTIG
+
+
 def kurztext(medium: logik.Medium) -> str:
     if medium.roh.startswith("niimbot:"):
         rolle = niimbot.Rolle(medium.roh.removeprefix("niimbot:"), "", 0, 0, 1)
@@ -73,7 +78,7 @@ def fuelle(zeile: str, werte: dict) -> str:
 
 def spalten_in(roh: dict) -> list[str]:
     """Tabellenspalten, die ein Etikett verwendet (Makros wie {datum} zaehlen nicht)."""
-    text = "\n".join([*(roh.get("zeilen") or []), str(roh.get("qr") or "")])
+    text = "\n".join([*(roh.get("zeilen") or []), *(roh.get("rechts") or []), str(roh.get("qr") or "")])
     return list(dict.fromkeys(re.findall(r"\{([^{}\n]+)\}", makros.fuelle_aus(text))))
 
 
@@ -81,7 +86,8 @@ def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False, nr: int
     """Eingaben pruefen und auf die bekannten Felder begrenzen. Wirft ValueError bei Unsinn.
     werte: Datensatz einer Serie. vorlage: Platzhalter stehen lassen (zum Speichern). nr: Wert von {nr}."""
     zeilen = roh.get("zeilen") or []
-    if not isinstance(zeilen, list) or not all(isinstance(z, str) for z in zeilen):
+    rechts = roh.get("rechts") or []
+    if not all(isinstance(l, list) and all(isinstance(z, str) for z in l) for l in (zeilen, rechts)):
         raise ValueError("zeilen muss eine Liste von Texten sein.")
     def fertig(z: str) -> str:
         if vorlage:
@@ -102,7 +108,8 @@ def etikett(roh: dict, werte: dict | None = None, vorlage: bool = False, nr: int
     if werte is None and not vorlage and (offen := spalten_in(roh)):
         raise ValueError(f"{{{offen[0]}}} steht für eine Tabellenspalte. Dafür erst eine Tabelle laden.")
     hoehe = min(100.0, max(12.0, float(roh.get("hoehe_mm") or STANDARD_HOEHE)))
-    return {"zeilen": [z for z, _, _ in paare], "rote_zeilen": [i + 1 for i, (_, r, _) in enumerate(paare) if r],
+    return {"zeilen": [z for z, _, _ in paare], "rechts": [z for z in (fertig(z.strip()).strip()[:200] for z in rechts) if z],
+            "rote_zeilen": [i + 1 for i, (_, r, _) in enumerate(paare) if r],
             "groessen": [g for _, _, g in paare], "links": bool(roh.get("links")),
             "rahmen": bool(roh.get("rahmen")), "rahmen_rot": bool(roh.get("rahmen_rot")),
             "qr": fertig(str(roh.get("qr") or "").strip())[:500], "hoehe_mm": hoehe, "laenge_auto": bool(roh.get("laenge_auto")),
@@ -121,7 +128,8 @@ def _parameter(e: dict, medium: logik.Medium) -> dict:
     return {"zeilen": e["zeilen"], "laenge_mm": e["hoehe_mm"] if medium.endlos and not e["laenge_auto"] else None, "qr": e["qr"], "rahmen": e["rahmen"],
             "groesse": "gross", "quer": quer, "rote_zeilen": e["rote_zeilen"] or None, "rahmen_rot": e["rahmen_rot"],
             "stufen": e["groessen"], "links": e["links"], "bild": grafik.aus_text(e["bild"]) if e["bild"] else None,
-            "bild_platz": e["bild_platz"], "bild_groesse": e["bild_groesse"]}
+            "bild_platz": e["bild_platz"], "bild_groesse": e["bild_groesse"],
+            "zeilen_rechts": (e["rechts"] or None) if zweispaltig(medium) else None}
 
 
 def op_bild(a: dict) -> dict:
@@ -168,7 +176,7 @@ def op_rolle(a: dict) -> dict:
         except Exception:
             _medien.pop(d, None)   # nie mit einer veralteten Rolle weiterarbeiten
             raise
-    aus = {"roh": m.roh, "text": kurztext(m), "art": art(m), "rot": m.zweifarbig}
+    aus = {"roh": m.roh, "text": kurztext(m), "art": art(m), "rot": m.zweifarbig, "zwei": zweispaltig(m)}
     nr = m.roh.removeprefix("niimbot:")
     if nr != m.roh and nr in niimbot.rollen_aus_datei():   # selbst angelegt, also aenderbar
         breite, laenge, _ = niimbot.rollen_tabelle()[nr]
@@ -367,7 +375,7 @@ def op_drucken(a: dict) -> dict:
     start, werte = int(a.get("nr") or 1), a.get("werte")
     e = etikett(a["etikett"], werte, nr=start)
     # {nr} zaehlt ueber die Kopien; in einer Serie ist es die Nummer des Datensatzes, Kopien bleiben dann gleich.
-    einzeln = kopien > 1 and werte is None and makros.zaehlt("\n".join([*a["etikett"]["zeilen"], str(a["etikett"].get("qr") or "")]))
+    einzeln = kopien > 1 and werte is None and makros.zaehlt("\n".join([*a["etikett"]["zeilen"], *(a["etikett"].get("rechts") or []), str(a["etikett"].get("qr") or "")]))
     alle = [etikett(a["etikett"], nr=start + i) for i in range(kopien)] if einzeln else [e]
     with _geraet[d]:
         m = server._medium_fuer(d)
@@ -397,7 +405,8 @@ SCHEMA = {
         "rote_zeilen": {"type": "array", "items": {"type": "integer"}},
         "links": {"type": "boolean"}, "rahmen": {"type": "boolean"}, "rahmen_rot": {"type": "boolean"}, "qr": {"type": "string"},
         "anzahl": {"type": "integer", "minimum": 1, "maximum": 20}, "hoehe_mm": {"type": "number"}, "laenge_auto": {"type": "boolean"},
-        "format": {"type": "string", "enum": ["hoch", "quer"]}},
+        "format": {"type": "string", "enum": ["hoch", "quer"]},
+        "rechts": {"type": "array", "items": {"type": "string"}, "maxItems": logik.MAX_ZEILEN}},
 }
 
 ANWEISUNG = """Du gestaltest kleine Etiketten in einer Etiketten-App. Du bekommst den aktuellen Entwurf und einen Wunsch
@@ -430,6 +439,9 @@ Regeln:
 - format gilt nur bei Endlosrolle: "hoch" = Text läuft über die Rollenbreite, "quer" = Text um 90 Grad gedreht, entlang des
   Bandes. Ohne Wunsch unverändert lassen. Bei Wechsel auf "quer" ohne genannte Länge laenge_auto auf true setzen.
 - laenge_auto true = die Länge richtet sich nach dem Text, hoehe_mm zählt dann nicht. Nennt der Nutzer eine Länge: false.
+- rechts gilt nur bei "zwei_etiketten_je_reihe": zeilen ist dann das linke, rechts das rechte Etikett. Nennt der Wunsch zwei
+  verschiedene Texte ("Flur und Keller"), kommt der erste in zeilen und der zweite in rechts. Leer = beide gleich. anzahl zählt
+  dort Reihen, also je zwei Etiketten.
 - Du kannst nicht drucken. Wird Drucken verlangt: in "antwort" auf den Druckknopf hinweisen, nie behaupten, es sei gedruckt."""
 
 
@@ -446,6 +458,7 @@ def chat_prompt(a: dict, medium: logik.Medium, heute: date | None = None) -> str
     return json.dumps({
         "heute": f"{tage[heute.weekday()]}, {heute:%d.%m.%Y}",
         "rolle": kurztext(medium), "endlosrolle": medium.endlos, "rolle_kann_rot": medium.zweifarbig,
+        **({"zwei_etiketten_je_reihe": True} if zweispaltig(medium) else {}),
         "aktueller_entwurf": {**{k: w for k, w in entwurf.items() if not k.startswith("bild")}, "anzahl": a.get("anzahl", 1),
                              "format": format_von(entwurf)},
         **({"hat_bild": True} if entwurf.get("bild") else {}),
@@ -467,6 +480,8 @@ def chat_ergebnis(d: dict, medium: logik.Medium, serie: bool = False, vorher: di
         raise ValueError(f"{{{offen[0]}}} kennt die App nicht.")
     if not medium.zweifarbig:
         e |= {"rote_zeilen": [], "rahmen_rot": False}
+    if not zweispaltig(medium):   # Text rechts gehoert zu einer anderen Rolle: unveraendert stehen lassen
+        e["rechts"] = list((vorher or {}).get("rechts") or [])
     return {"antwort": str(d["antwort"]).strip()[:600], "etikett": e, "anzahl": min(20, max(1, int(d["anzahl"])))}
 
 

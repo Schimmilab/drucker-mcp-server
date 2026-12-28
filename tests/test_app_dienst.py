@@ -495,3 +495,35 @@ def test_automatische_laenge_waechst_mit_text_und_gilt_nur_endlos(tmp_path, monk
     assert 95 <= laenge(["Ein sehr langer Text, der auf kein Etikett in voller Größe passt"]) <= 100   # verkleinert auf ganze Schriftgrade, je nach Schrift knapp darunter
     assert laenge(["x"], FEST, "zweit") == FEST.laenge_mm
     assert ad._saeubern({"zeilen": ["x"], "laenge_auto": True}, "n", ["endlos"])["laenge_auto"] is True
+
+
+ZWEI = logik.Medium(31.919, 11, "niimbot:052325254")
+
+
+def test_rechtes_etikett_kommt_an_und_nur_auf_zweispaltiger_rolle():
+    e = ad.etikett({"zeilen": ["Flur"], "rechts": ["Keller", " "]})
+    assert e["rechts"] == ["Keller"]
+    assert ad._parameter(e, ZWEI)["zeilen_rechts"] == ["Keller"]
+    assert ad._parameter(e, ENDLOS)["zeilen_rechts"] is None and ad._parameter(e, FEST)["zeilen_rechts"] is None
+    assert ad._parameter(ad.etikett({"zeilen": ["Flur"]}), ZWEI)["zeilen_rechts"] is None
+    with pytest.raises(ValueError):
+        ad.etikett({"zeilen": ["Flur"], "rechts": "Keller"})
+
+
+def test_rechtes_etikett_fuellt_makros_und_spalten():
+    assert ad.etikett({"zeilen": ["A"], "rechts": ["{nr}"]}, nr=4)["rechts"] == ["4"]
+    assert ad.spalten_in({"zeilen": ["{Raum}"], "rechts": ["{Ort}"]}) == ["Raum", "Ort"]
+
+
+def test_vorschau_zeigt_rechts_anderen_text(monkeypatch):
+    monkeypatch.setattr(server, "_medium_fuer", lambda d: ZWEI)
+    assert frage(op="rolle", drucker="niimbot")["daten"]["zwei"] is True
+    bilder = [frage(op="vorschau", drucker="niimbot", etikett={"zeilen": ["Flur"], "rechts": r}) for r in ([], ["Flur"], ["Keller"])]
+    assert all(b["ok"] for b in bilder), bilder
+    assert bilder[0]["daten"]["masse"] == "2 × 35 × 13 mm" and bilder[0]["daten"]["png"] != bilder[2]["daten"]["png"]
+
+
+def test_chat_laesst_rechts_auf_einspaltiger_rolle_stehen():
+    d = {"antwort": "ok", "zeilen": ["A"], "groessen": [], "rote_zeilen": [], "rahmen": False, "qr": "", "anzahl": 1, "rechts": ["neu"]}
+    assert ad.chat_ergebnis(d, FEST, vorher={"rechts": ["alt"]})["etikett"]["rechts"] == ["alt"]
+    assert ad.chat_ergebnis(d, ZWEI, vorher={"rechts": ["alt"]})["etikett"]["rechts"] == ["neu"]

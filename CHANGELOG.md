@@ -3,6 +3,7 @@
 ## Unveröffentlicht
 
 - **Niimbot-Rollen mit zwei Etiketten nebeneinander** (nachleuchtend, 2 × 35 × 13 mm, am B2 Pro erprobt): Text entlang der langen Seite, `zeilen_rechts` für einen anderen Text auf dem rechten Etikett. `kopien` zählt dort Reihen.
+- **App-Dienst:** Feld `rechts` für das rechte Etikett, `rolle` meldet `zwei`. Der Chat kann beide Texte füllen.
 
 ## 0.4.0 (2026-12-23)
 
